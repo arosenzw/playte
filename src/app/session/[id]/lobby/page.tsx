@@ -1,36 +1,56 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Image from "next/image";
 import { QRCodeSVG } from "qrcode.react";
 import { createClient } from "@/lib/supabase/client";
+
+type LobbyPlayer = {
+  id: string;
+  displayName: string;
+  isHost: boolean;
+};
 
 export default function LobbyPage() {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const searchParams = useSearchParams();
   const [joinCode, setJoinCode] = useState<string | null>(searchParams.get("code"));
-  const [playerCount, setPlayerCount] = useState(1);
+  const [players, setPlayers] = useState<LobbyPlayer[]>([]);
   const [starting, setStarting] = useState(false);
+  const [confirming, setConfirming] = useState<LobbyPlayer | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [removeError, setRemoveError] = useState("");
 
-  // Fetch player count (join code already available from URL), then poll every 3s
-  useEffect(() => {
-    function fetchCount() {
-      fetch(`/api/session/${id}`)
-        .then((r) => r.json())
-        .then((data) => {
-          if (!joinCode) setJoinCode(data.joinCode);
-          setPlayerCount(data.playerCount);
-        });
-    }
+  // At least the host is always in the game, even before the first fetch lands.
+  const playerCount = Math.max(players.length, 1);
 
-    fetchCount();
-    const interval = setInterval(fetchCount, 3000);
-    return () => clearInterval(interval);
+  const fetchPlayers = useCallback(() => {
+    fetch(`/api/session/${id}/players`)
+      .then((r) => r.json())
+      .then((data) => {
+        if (Array.isArray(data.players)) setPlayers(data.players);
+      })
+      .catch(() => {});
   }, [id]);
 
-  // Realtime subscription for player count
+  // Fetch join code once if it wasn't in the URL
+  useEffect(() => {
+    if (joinCode) return;
+    fetch(`/api/session/${id}`)
+      .then((r) => r.json())
+      .then((data) => setJoinCode(data.joinCode));
+  }, [id]);
+
+  // Fetch players, then poll every 3s
+  useEffect(() => {
+    fetchPlayers();
+    const interval = setInterval(fetchPlayers, 3000);
+    return () => clearInterval(interval);
+  }, [fetchPlayers]);
+
+  // Realtime: refresh the list when someone joins or is removed
   useEffect(() => {
     const supabase = createClient();
 
@@ -39,19 +59,45 @@ export default function LobbyPage() {
       .on(
         "postgres_changes",
         {
-          event: "INSERT",
+          event: "*",
           schema: "public",
           table: "session_players",
           filter: `session_id=eq.${id}`,
         },
-        () => {
-          setPlayerCount((prev) => prev + 1);
-        }
+        () => fetchPlayers()
       )
       .subscribe();
 
     return () => { supabase.removeChannel(channel); };
-  }, [id]);
+  }, [id, fetchPlayers]);
+
+  async function handleRemove(player: LobbyPlayer) {
+    if (removing) return;
+    setRemoving(true);
+    setRemoveError("");
+    try {
+      const res = await fetch(`/api/session/${id}/players/${player.id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          playerId: sessionStorage.getItem("playerId"),
+          guestToken: sessionStorage.getItem("guestToken"),
+        }),
+      });
+      if (res.ok) {
+        setPlayers((prev) => prev.filter((p) => p.id !== player.id));
+        setConfirming(null);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setRemoveError(data.error ?? "Couldn't remove player");
+      }
+    } catch {
+      setRemoveError("Couldn't remove player");
+    } finally {
+      setRemoving(false);
+      fetchPlayers();
+    }
+  }
 
   useEffect(() => {
     document.body.style.overflow = "hidden";
@@ -98,6 +144,31 @@ export default function LobbyPage() {
           </span>
         </div>
 
+        {players.length > 0 && (
+          <ul className="w-full max-h-[30dvh] overflow-y-auto flex flex-col gap-2">
+            {players.map((p) => (
+              <li
+                key={p.id}
+                className="flex items-center justify-between bg-white/60 rounded-2xl px-4 py-2"
+              >
+                <span className="text-[#374151] text-base truncate">
+                  {p.displayName}
+                  {p.isHost && <span className="text-[#9CA3AF] italic text-sm"> (host)</span>}
+                </span>
+                {!p.isHost && (
+                  <button
+                    onClick={() => { setRemoveError(""); setConfirming(p); }}
+                    aria-label={`remove ${p.displayName}`}
+                    className="text-[#9CA3AF] text-xl leading-none px-2 py-1"
+                  >
+                    ×
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+
         {/* PIN + invite — smaller, secondary */}
         {joinCode && (
           <div className="flex items-center gap-3 bg-white/60 rounded-2xl px-4 py-3 mt-2">
@@ -136,6 +207,39 @@ export default function LobbyPage() {
           {starting ? "starting..." : "let's playte"}
         </button>
       </div>
+
+      {confirming && (
+        <div
+          className="fixed inset-0 bg-black/40 flex items-center justify-center px-6 z-50"
+          onClick={() => !removing && setConfirming(null)}
+        >
+          <div
+            className="bg-[#FFF8E8] rounded-3xl p-6 w-full max-w-sm flex flex-col items-center gap-4 text-center"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-[#374151] text-lg">
+              remove <span className="font-semibold">{confirming.displayName}</span> from the game?
+            </p>
+            {removeError && <p className="text-[#FE392D] text-sm">{removeError}</p>}
+            <div className="flex gap-3 w-full">
+              <button
+                onClick={() => setConfirming(null)}
+                disabled={removing}
+                className="flex-1 bg-white text-[#6B7280] font-semibold py-3 rounded-full"
+              >
+                cancel
+              </button>
+              <button
+                onClick={() => handleRemove(confirming)}
+                disabled={removing}
+                className="flex-1 bg-[#FE392D] text-white font-semibold py-3 rounded-full"
+              >
+                {removing ? "removing..." : "remove"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 }

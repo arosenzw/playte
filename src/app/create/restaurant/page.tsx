@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
+import { saveStoredPlayer } from "@/lib/playerIdentity";
 import Image from "next/image";
 
 interface PlaceResult {
@@ -89,6 +90,11 @@ export default function RestaurantSearchPage() {
       sessionStorage.setItem("joinCode", data.joinCode);
       sessionStorage.setItem("playerId", data.playerId);
       sessionStorage.setItem("guestToken", data.guestToken);
+      saveStoredPlayer(localStorage, data.joinCode, {
+        sessionId: data.sessionId,
+        playerId: data.playerId,
+        guestToken: data.guestToken,
+      });
 
       router.push("/create/pin");
     } catch (err) {
