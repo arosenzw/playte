@@ -179,7 +179,7 @@ z.object({
 3. Tap **📷 upload photos of menu or receipt** → the **photo tray** opens (UI Requirements) → the host adds all their photos → taps **read menu** → each photo is resized on the device (Algorithm §5) → **one** `POST /menu/scan` with every photo → the **review sheet** opens at the first event and fills in as items stream.
    - The file input is `<input type="file" accept="image/*" multiple>` **without** a `capture` attribute. With `capture`, iPhones open the camera directly and allow only one photo per tap. Without it, iOS and Android offer the photo library (where several photos can be selected at once) as well as the camera.
 4. Tap **⌨️ enter manually** → the text input appears and is focused.
-5. In the review sheet, the host checks or unchecks items and can rename them. Tap **add N dishes** → the selected items are added to the page's dish list, without duplicates.
+5. In the review sheet, the host checks or unchecks items, can rename them, and can type in a dish that isn't listed ("not on the list? add it"). Tap **add N dishes** → the selected items are added to the page's dish list, without duplicates.
 6. Dish chips are now editable: tap a chip to rename it inline. Renaming a chip clears its `menuItemId`, so it gets matched again when saved.
 7. Tap **next** → `POST /dishes` with objects → lobby (unchanged).
 
@@ -378,6 +378,7 @@ A bottom sheet where the host gathers every photo before anything is read.
 - Items are **grouped by category** with small headers ("appetizers", "mains", …). Each row has a checkbox, the name, and a ✎ edit button that edits the name inline. New rows slide in at the end of their category group (§3 step 7). A group header appears when its first item arrives.
 - `preselected` items start checked.
 - Items already in the page's dish list (same key) are shown checked, greyed out and locked, labeled "added".
+- **Add your own** ("not on the list? add it"): a text field with a + button, pinned above the footer so it stays visible however long the list is. It works in every review sheet (restaurant menu, menu photos, receipt) and while items are still streaming in. A typed name gets the same checks as the dish page's input (trimmed, max 150 characters, `normalizeDishKey`). If its key matches a row already in the list, that row is checked and scrolled into view instead of adding a duplicate. Otherwise a new row is added at the end with the label "added by you", already checked. When added, it gets no `menu_item_id` from the scan and is linked later by §4, the same way a typed dish is.
 - **Warning banner** when `merchantMismatch`: "this receipt looks like it's from {merchantName}, not {restaurant}". The items still show.
 - **Footer** button: **add {N} dishes**.
   - Disabled at N = 0.
