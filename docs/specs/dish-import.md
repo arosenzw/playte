@@ -14,7 +14,7 @@ Today the host types every dish on **"what did you order?"** (`/create/dishes`).
 2. **📷 upload photos of menu or receipt.** The host adds **all the pages at once**, up to 10 photos, picked together from the photo library or taken one after another with the camera. Nothing is read until they tap **read menu**. Then Claude reads every photo in **one go** and works out whether each is a **menu** or a **receipt**.
    - **Receipt:** the items the table ordered come back **already checked**.
    - **Menu:** every dish on the menu comes back **unchecked** with a search box, and the host checks what the table had.
-3. **⌨️ enter manually.** Same as today, but suggestions from the restaurant's known dishes appear as the host types.
+3. **⌨️ enter manually.** Opens its own page with the text input, suggestions from the restaurant's known dishes as the host types, and a roomy list of the dishes added so far.
 
 After any import, the host can rename, remove, or add dishes before tapping **next**.
 
@@ -178,7 +178,7 @@ z.object({
    - `website`: `POST /menu/website` → a loading overlay ("getting {restaurant}'s menu…") → the **review sheet** opens at the first item and fills in as items stream.
 3. Tap **📷 upload photos of menu or receipt** → the **photo tray** opens (UI Requirements) → the host adds all their photos → taps **read menu** → each photo is resized on the device (Algorithm §5) → **one** `POST /menu/scan` with every photo → the **review sheet** opens at the first event and fills in as items stream.
    - The file input is `<input type="file" accept="image/*" multiple>` **without** a `capture` attribute. With `capture`, iPhones open the camera directly and allow only one photo per tap. Without it, iOS and Android offer the photo library (where several photos can be selected at once) as well as the camera.
-4. Tap **⌨️ enter manually** → the text input appears and is focused.
+4. Tap **⌨️ enter manually** → the **manual entry page** opens with the text input focused (UI Requirements). **done** (or back) returns to the dish page.
 5. In the review sheet, the host checks or unchecks items, can rename them, and can type in a dish that isn't listed ("not on the list? add it"). Tap **add N dishes** → the selected items are added to the page's dish list, without duplicates.
 6. Dish chips are now editable: tap a chip to rename it inline. Renaming a chip clears its `menuItemId`, so it gets matched again when saved.
 7. Tap **next** → `POST /dishes` with objects → lobby (unchanged).
@@ -339,16 +339,25 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 2. **Three option buttons,** stacked, full width, styled `bg-white/60 rounded-2xl`, each with an icon, a label and a one-line hint:
    1. **📋 select from {restaurant} menu**: "pick what your table ordered". When `menuSource` is `unavailable`, it's greyed out and the hint reads "no online menu for this restaurant". It's still shown, so the page always has the same three options.
    2. **📷 upload photos of menu or receipt**: "we'll read the dishes for you".
-   3. **⌨️ enter manually**: "type each dish". Tapping it shows and focuses the text input (item 3).
+   3. **⌨️ enter manually**: "type in each dish yourself". Tapping it opens the manual entry page (below).
 
-   Nothing about websites, saved menus or expiry is shown. Once at least one dish has been added, the three buttons shrink into a single compact row of three pills ("📋 menu", "📷 photo", "⌨️ type") above the dish chips, so the host can mix methods to add more.
-3. **Text input** (unchanged style), shown once **enter manually** has been tapped (and then kept on screen), with an **autocomplete dropdown**:
-   - Up to 5 known items whose key contains the typed key. Items whose key *starts with* the typed key come first, then by `times_used`.
-   - Tapping a suggestion adds the dish with its `menuItemId`.
-   - Pressing enter or "+" adds the typed text as is.
-4. "min 3 items" hint (unchanged).
-5. Dish chips (unchanged look). **New:** tap a chip's text to edit it inline; × still removes it.
+   Nothing about websites, saved menus or expiry is shown. The dish page has **no text input** of its own any more. Once at least one dish has been added, the three buttons shrink into one row of three equal pills under a small "add more" label ("📋 menu", "📷 photos", "⌨️ type"), so the host can mix methods.
+3. "min 3 dishes · you can mix all three" hint, shown until there are dishes.
+4. **Your dishes**: a header ("your dishes", with "{N} of {MAX_DISHES} · tap to rename" on the right), then the dish chips in a block that takes all remaining height and scrolls inside, so the list always has most of the screen. Chips are a little larger than today (white fill, 15 px text, 36 px × target). Tap a chip's text to edit it inline; × removes it.
 6. **next** button (unchanged; uses the page's existing `MIN_DISHES` and `MAX_DISHES`, see rule 8).
+
+### Manual entry page (option 3)
+
+Its own full-screen page (a route such as `/create/dishes/manual`, or a full-screen view on the dish page; it shares the page's dish list either way).
+
+1. Back arrow on the left, "{N} of {MAX_DISHES} dishes" on the right.
+2. Title **"type your dishes"**, subtitle "don't forget bread, drinks and desserts".
+3. **Text input** (today's yellow style), focused on open, with an **autocomplete dropdown** under it, in the page flow so it never covers the list:
+   - Up to 5 known items whose key contains the typed key. Items whose key *starts with* the typed key come first, then by `times_used`. Each is labeled "on the menu".
+   - The last row is always **add "{typed}" as typed**.
+   - Tapping a suggestion adds the dish with its `menuItemId`; enter or "+" adds the typed text as is. The input clears and stays focused for the next dish.
+4. **Your dishes**: every dish on the session so far (from any option), as chips in a block that takes the remaining height and scrolls. × removes; tap to rename.
+5. **done** button: returns to the dish page. Nothing is lost by going back; dishes are added as they're typed.
 
 ### Photo tray (option 2)
 
