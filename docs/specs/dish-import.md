@@ -18,10 +18,9 @@ After any import, the host can rename, remove, or add dishes before tapping **ne
 
 ### Keeping it fast
 
-Three things keep the wait short (details in "Speed" under Data Flow):
-1. **The website menu starts loading early,** in the background, as soon as the host picks the restaurant. By the dishes step it's often ready.
-2. **Dishes appear as they're read.** The review list fills in item by item instead of after one long spinner.
-3. **Claude writes only what's needed:** name, category and a match. No original receipt text, descriptions or prices. Most of the wait is Claude writing, so less output means less waiting.
+Two things keep the wait short, at no extra cost (details in "Speed" under Data Flow):
+1. **Dishes appear as they're read.** The review list fills in item by item instead of after one long spinner.
+2. **Claude writes only what's needed:** name, category and a match. No original receipt text, descriptions or prices. Most of the wait is Claude writing, so less output means less waiting.
 
 ### Standardization (the goal)
 
@@ -87,7 +86,7 @@ All write routes require the **host's** `playerId` and `guestToken`, and the ses
 ```
 → { items: [{ id, name, category, timesUsed, onCurrentMenu: boolean }], hasWebsite: boolean | null,
     menuImportedAt: string | null, menuState: "none" | "fresh" | "expired",
-    importInProgress: boolean, importEnabled: boolean }
+    importEnabled: boolean }
 ```
 Sorted by `times_used desc, name asc`. Capped at 500 items.
 
@@ -98,20 +97,15 @@ Sorted by `times_used desc, name asc`. Capped at 500 items.
 4. **Don't write anything to the DB yet.** Menu items are only saved when the host confirms the dishes (route 4). That way, junk from a bad photo never pollutes the restaurant's menu.
 5. The response is **streamed** (`Content-Type: application/x-ndjson`), one JSON event per line. See "Streamed events" below.
 
-**3. `POST /api/session/[id]/menu/website`.** Imports the menu from the website. Body: `{ playerId, guestToken, background?: boolean }`. It's called two ways:
-- by the **background start** right after the restaurant is picked (`background: true`, "Speed" below), which ignores the response;
-- by the **🌐 / 🔄 button**, which streams the response into the review sheet.
-
-The response is **streamed** NDJSON, like the scan route.
+**3. `POST /api/session/[id]/menu/website`.** Imports the menu from the website. It only runs when the host taps the **🌐** or **🔄** button; nothing starts it automatically. Body: `{ playerId, guestToken }`. The response is **streamed** NDJSON, like the scan route.
 
 1. If the saved menu is **fresh** (under 6 months old), send its current-menu items and `done` straight away (`cached: true`). **Claude isn't called.** If it's **expired**, or there is none, go on to step 2 and fetch the website again.
-   - **An import already running** for this restaurant (rule 18): don't start a second one. If `background`, just reply `{ type: "done", status: "in_progress" }`. Otherwise wait for it, checking the restaurant row every 2 s for up to 120 s, then send its items as if cached.
-   - With `background: true`, also skip restaurants marked `no_website` (ever) or `not_found` in the last 30 days, so a restaurant with no readable menu isn't retried every game. The button still lets the host retry `not_found`.
+   - **An import already running** for this restaurant, for example started from another game at the same restaurant (rule 18): don't start a second one. Wait for it, checking the restaurant row every 2 s for up to 120 s, then send its items as if cached.
 2. If `website_url` is `null`, call Places Details (New) `GET places/{externalPlaceId}` with field mask `websiteUri` and save the result. A restaurant entered by hand (no `externalPlaceId`) returns `{ status: "no_website" }`.
 3. Mark the import as running (rule 18), then make a **streaming** Claude call with the `web_fetch_20260318` server tool (`max_uses: 6`). The website URL goes in the user message. The prompt says: find the food/drink menu (follow links on the site, including PDF menus) and extract every dish. Same `ScanResult` schema; `kind` will be `"menu"`.
    - While Claude is fetching pages, send `status` events from each `web_fetch` tool call: "opening thaibasil.com…", then "found the menu…" when a page or PDF has been read, then "reading dishes…" when the first item starts.
    - Send `item` events as items finish (Algorithm §6), as the scan route does.
-   - **The import doesn't stop if the phone disconnects.** The Claude call isn't tied to the request's abort signal, and the route registers the import with Next.js `after()` so the server keeps running until the menu is saved. That's what lets the background start work while the host moves through the next screens.
+   - **The import doesn't stop if the phone disconnects** or the host cancels. The Claude call isn't tied to the request's abort signal, and the route registers the import with Next.js `after()` so the server keeps running until the menu is saved. Once the import is paid for, it's kept for the next game rather than thrown away.
 4. Apply Algorithm §1–§3, then **save** every item to `menu_items` (`source: "website"`, `times_used` unchanged) and set `last_seen_on_menu_at = now` on each. Set `menu_imported_at = now` and `menu_import_status`. Unlike photos, this is saved straight away: it's the restaurant's own published menu, and saving it is the whole point of caching per restaurant.
    - On a **refresh**, items from the old menu that aren't on the new one are **not deleted**: past games' dishes link to them. They simply drop off the current menu (their `last_seen_on_menu_at` is now older than `menu_imported_at`).
    - If a refresh fails (`not_found` or `failed`), keep the old `menu_imported_at`, so the menu stays expired and the host can try again in a later game.
@@ -126,7 +120,7 @@ The response is **streamed** NDJSON, like the scan route.
 | `documents` | Once the `documents` part of the output is complete, before any items | `kind` (`receipt`/`menu`/`mixed`), `merchantName`, `merchantMismatch` |
 | `item` | Each time an item finishes | `item: { name, category, menuItemId, preselected, sourceKind }` |
 | `reset` | If a fallback model takes over and starts its output again (rule 11) | none; the phone clears the items it received |
-| `done` | At the end | `status` (`ok`/`not_found`/`no_website`/`in_progress`), `kind` (`none` if no items), `cached` |
+| `done` | At the end | `status` (`ok`/`not_found`/`no_website`), `kind` (`none` if no items), `cached` |
 | `error` | On failure | `code` (`failed`/`refusal`/`timeout`/`limit`). Items already sent stay on screen. |
 
 **4. `POST /api/session/[id]/dishes`** (existing route, extended). The bulk body becomes:
@@ -163,7 +157,7 @@ z.object({
 ### UI flow
 
 `/create/dishes` (`src/app/create/dishes/page.tsx`):
-1. When the page loads, call `GET /menu` to get the restaurant's known items for autocomplete, the website flag, and whether a background import is running. If one is (`importInProgress`), check `GET /menu` again every 3 s, for up to 2 minutes, until it finishes.
+1. When the page loads, call `GET /menu` to get the restaurant's known items for autocomplete, the website flag and the saved menu's state.
 2. Tap **📷 snap menu or receipt** → native picker (`<input type="file" accept="image/*" multiple capture="environment">`) → resize on the device (Algorithm §5) → `POST /menu/scan` → the **review sheet** opens at the first event and fills in as items stream.
 3. Tap **🌐 import menu from website** (or **🔄 refresh**) → `POST /menu/website` → a loading overlay shows the `status` messages → the **review sheet** opens at the first item and fills in as items stream.
 4. In the review sheet, the host checks or unchecks items and can rename them. Tap **add N dishes** → the selected items are added to the page's dish list, without duplicates.
@@ -179,20 +173,13 @@ z.object({
 | Receipt photo (5–15 items) | ~3–6 s | ~5–15 s |
 | Menu photos (40–100 dishes) | ~3–8 s | ~15–40 s |
 | Website, first import for a restaurant | ~15–40 s (opening pages) | ~30–90 s |
-| Website, started in the background earlier | usually **already done** | instant |
 | Saved menu (fresh) | instant | instant |
 
 Most of the wait is Claude writing the list of dishes, so it grows with the number of dishes. Uploading adds 1–3 s on a weak signal, which is kept low by resizing photos on the phone first (§5).
 
-**1. Background website import.** In `src/app/create/restaurant/page.tsx`, right after `POST /api/session` succeeds (so the host's `playerId` and `guestToken` are stored), if the restaurant has a Place ID, fire `POST /api/session/{id}/menu/website` with `background: true`. Don't wait for it or show anything. The host then goes through the pin step and reaches the dishes page, usually 10–30 s later.
-- The server skips it straight away if the saved menu is fresh, or the restaurant is marked `no_website` (or `not_found` in the last 30 days).
-- An expired menu is refreshed this way automatically, so the 6-month refresh usually happens without the host doing anything.
-- The dishes page shows **⏳ getting {restaurant}'s menu…** (a disabled pill, in place of the 📋 button) while `importInProgress`. When it finishes, the pill becomes **📋 pick from {restaurant} menu ({N})**. If it fails, it becomes the 🌐 button so the host can retry. Meanwhile the host can type dishes or scan a photo.
-- **Cost:** a new restaurant's menu is imported even if the host never uses it, about 5–20¢ once per restaurant. It's then reused by every game there for 6 months. It counts toward the 2 website calls per game (rule 9).
+**Streaming.** See Algorithm §6 and the "Streamed events" table.
 
-**2. Streaming.** See Algorithm §6 and the "Streamed events" table.
-
-**3. Short output.** See the `ScanResult` notes. On top of that, the prompt tells Claude not to explain or comment, only to return the JSON.
+**Short output.** See the `ScanResult` notes. On top of that, the prompt tells Claude not to explain or comment, only to return the JSON.
 
 ### Menu freshness
 
@@ -344,9 +331,8 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 
 - **Photo scan:** a full-screen overlay with the photo thumbnails and the text "reading your photo…" plus animated dots, **only until the first event** (about 3–8 s). Then the review sheet opens and fills in as dishes arrive. Time out at 60 s.
 - **Website import (button):** the same overlay, showing the latest `status` message ("opening thaibasil.com…", "found the menu…", "reading dishes…"). After 15 s, add the line "menus can take up to a minute". The sheet opens at the first item. Time out at 120 s.
-- **Website import (background):** no overlay. The ⏳ pill on the dishes page (Speed, point 1).
 - **While a list is still streaming,** the sheet shows a last row "still reading…" with animated dots. The host can already check, uncheck and rename rows. The **add** button reads "reading…" and is disabled until `done`, so receipt items still on their way aren't missed.
-- Both overlays, and the sheet while streaming, have a **cancel** button. For a photo it stops the Claude call. For the website it only closes the sheet: the import carries on in the background and is saved for next time.
+- Both overlays, and the sheet while streaming, have a **cancel** button. For a photo it stops the Claude call. For the website it only closes the sheet: the import has already been paid for, so it finishes on the server and is saved for next time.
 
 ### Review sheet (bottom sheet, up to 85% of screen height, scrolls inside)
 
@@ -423,8 +409,7 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 | `src/app/api/session/[id]/menu/route.ts` | New | `GET` known items and flags |
 | `src/app/api/session/[id]/menu/scan/route.ts` | New | `POST` photos → streamed items (`maxDuration = 60`) |
 | `src/app/api/session/[id]/menu/website/route.ts` | New | `POST` website import, streamed, saved per restaurant (`maxDuration = 120`) |
-| `src/app/create/restaurant/page.tsx` | Modified | Fire the background website import after the session is created |
-| `src/app/api/session/[id]/menu/*.test.ts` | New | Route tests using `src/test/fakePrisma.ts` with `extract.ts` mocked: host-only, lobby-only, limits, fresh menu served from the DB without calling Claude, expired menu fetched again, failed refresh keeps the menu expired, no-website path, background start skipped when fresh or `no_website`, a second start while one is running doesn't call Claude again |
+| `src/app/api/session/[id]/menu/*.test.ts` | New | Route tests using `src/test/fakePrisma.ts` with `extract.ts` mocked: host-only, lobby-only, limits, fresh menu served from the DB without calling Claude, expired menu fetched again, failed refresh keeps the menu expired, no-website path, a second import while one is running doesn't call Claude again |
 | `src/app/api/session/[id]/dishes/route.ts` | Modified | Accept dish objects and link each one with `linkMenuItems` (bulk and ranking-phase single add) |
 | `src/test/fakePrisma.ts` | Modified | Add `menuItem` and `restaurant` methods the new routes use |
 | `src/app/create/dishes/page.tsx` | Modified | Import buttons, overlays, autocomplete, editable chips, sending objects |
@@ -440,6 +425,7 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 
 ## Out of Scope
 
+- **Starting the website import automatically** in the background when the host picks the restaurant, so the menu is ready by the dishes step. Left out on purpose: it would import menus nobody uses, which costs money. Reconsider once real timings are logged (rule 19) and we know whether the wait on the button is a problem.
 - Guests adding dishes by import; any import during the ranking phase. Typing a dish during ranking does get standardized (§4).
 - Prices, item descriptions, nutrition, and splitting the bill.
 - Scraped third-party menus (Yelp via SerpApi or Apify) and partner menu APIs (Uber Eats, DoorDash, Toast, Google Business Profile).
