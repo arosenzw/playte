@@ -18,6 +18,36 @@ enum SessionStatus {
   @@map("session_status")
 }
 
+enum MenuItemCategory {
+  appetizer
+  main
+  side
+  dessert
+  drink
+  other
+
+  @@map("menu_item_category")
+}
+
+enum MenuItemSource {
+  website
+  photo_menu
+  photo_receipt
+  manual
+
+  @@map("menu_item_source")
+}
+
+enum MenuImportStatus {
+  ok
+  no_website
+  not_found
+  failed
+  in_progress
+
+  @@map("menu_import_status")
+}
+
 // ─── Restaurants ──────────────────────────────────────────────────────────────
 
 model Restaurant {
@@ -34,9 +64,16 @@ model Restaurant {
   isManualEntry   Boolean  @default(false) @map("is_manual_entry")
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz()
 
-  sessions Session[]
-  dishes   Dish[]
-  rankings Ranking[]
+  // Dish import: "" = checked, no website; null = not checked yet
+  websiteUrl          String?           @map("website_url") @db.VarChar(500)
+  menuImportedAt      DateTime?         @map("menu_imported_at") @db.Timestamptz()
+  menuImportStatus    MenuImportStatus? @map("menu_import_status")
+  menuImportStartedAt DateTime?         @map("menu_import_started_at") @db.Timestamptz()
+
+  sessions  Session[]
+  dishes    Dish[]
+  rankings  Ranking[]
+  menuItems MenuItem[]
 
   @@index([externalPlaceId], name: "idx_restaurants_place_id")
   @@map("restaurants")
@@ -90,6 +127,9 @@ model Session {
   status            SessionStatus @default(lobby)
   maxPlayers        Int           @default(20) @map("max_players") @db.SmallInt
   maxDishes         Int           @default(20) @map("max_dishes") @db.SmallInt
+  // Dish import cost guard: Claude calls made for this game (rule 9)
+  menuScanCount     Int           @default(0) @map("menu_scan_count") @db.SmallInt
+  menuWebsiteCount  Int           @default(0) @map("menu_website_count") @db.SmallInt
   rankingStartedAt  DateTime?     @map("ranking_started_at") @db.Timestamptz()
   resultsRevealedAt DateTime?     @map("results_revealed_at") @db.Timestamptz()
   expiresAt         DateTime      @default(dbgenerated("now() + interval '24 hours'")) @map("expires_at") @db.Timestamptz()
@@ -140,11 +180,13 @@ model Dish {
   restaurantId String    @map("restaurant_id") @db.Uuid
   name         String    @db.VarChar(150)
   sortOrder    Int       @default(0) @map("sort_order") @db.SmallInt
+  menuItemId   String?   @map("menu_item_id") @db.Uuid
   createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz()
   deletedAt    DateTime? @map("deleted_at") @db.Timestamptz()
 
   session    Session    @relation(fields: [sessionId], references: [id])
   restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  menuItem   MenuItem?  @relation(fields: [menuItemId], references: [id])
   rankings   Ranking[]
 
   mostLovedInsights SessionInsight[] @relation("MostLovedDish")
@@ -153,7 +195,28 @@ model Dish {
 
   @@index([sessionId], name: "idx_dishes_session")
   @@index([restaurantId], name: "idx_dishes_restaurant")
+  @@index([menuItemId], name: "idx_dishes_menu_item")
   @@map("dishes")
+}
+
+// Canonical dishes per restaurant (see docs/specs/dish-import.md)
+model MenuItem {
+  id               String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  restaurantId     String           @map("restaurant_id") @db.Uuid
+  name             String           @db.VarChar(150)
+  normalizedKey    String           @map("normalized_key") @db.VarChar(150)
+  category         MenuItemCategory @default(other)
+  source           MenuItemSource
+  timesUsed        Int              @default(0) @map("times_used")
+  lastSeenOnMenuAt DateTime?        @map("last_seen_on_menu_at") @db.Timestamptz()
+  createdAt        DateTime         @default(now()) @map("created_at") @db.Timestamptz()
+
+  restaurant Restaurant @relation(fields: [restaurantId], references: [id])
+  dishes     Dish[]
+
+  @@unique([restaurantId, normalizedKey], name: "uq_menu_items_restaurant_key")
+  @@index([restaurantId, timesUsed(sort: Desc)], name: "idx_menu_items_restaurant_used")
+  @@map("menu_items")
 }
 
 model Ranking {
