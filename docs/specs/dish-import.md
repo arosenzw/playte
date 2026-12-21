@@ -265,14 +265,14 @@ The key is **not** fuzzy beyond these rules. Meaning-level matching ("Chkn Pad T
 
 **Names:**
 - Title Case. Keep the restaurant's proper names ("The Godfather Burger").
-- At most 150 characters, with no price.
+- At most 150 characters (the existing dish-name limit, rule 8), with no price.
 - **Known names:** if an item is the same dish as one of the provided known names, set `matchedKnownName` to that exact string and set `name` to it too. Otherwise leave it `null`.
 - Never invent items that aren't visible.
 
 ### §3 Post-processing (server, pure, `src/lib/menu/postprocess.ts`)
 
 Given `ScanResult` and the restaurant's known items:
-1. Drop items whose `name` is empty after trimming, or is longer than 150 characters (truncate to 150 at a word boundary).
+1. Drop items whose `name` is empty after trimming. Truncate names longer than 150 characters (the existing dish-name limit, rule 8) at a word boundary.
 2. **Link to known items.** Find a known item that matches `matchedKnownName` exactly, or whose `normalizeDishKey(name)` equals the item's key. If found, set `menuItemId` and use the known item's `name`.
 3. **Merge duplicates within one response.** Items with the same key become one; the first one wins. Receipt beats menu when both have it, so it stays preselected.
 4. `preselected = sourceKind === "receipt"`.
@@ -346,7 +346,7 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
    - Pressing enter or "+" adds the typed text as is.
 4. "min 3 items" hint (unchanged).
 5. Dish chips (unchanged look). **New:** tap a chip's text to edit it inline; × still removes it.
-6. **next** button (unchanged; minimum 3 dishes, maximum 20).
+6. **next** button (unchanged; uses the page's existing `MIN_DISHES` and `MAX_DISHES`, see rule 8).
 
 ### Loading states
 
@@ -368,7 +368,7 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 - **Warning banner** when `merchantMismatch`: "this receipt looks like it's from {merchantName}, not {restaurant}". The items still show.
 - **Footer** button: **add {N} dishes**.
   - Disabled at N = 0.
-  - If N would push the total over 20, the button reads "max 20 dishes — uncheck {k}" and is disabled.
+  - If N would push the total over `MAX_DISHES`, the button reads "max {MAX_DISHES} dishes — uncheck {k}" and is disabled. This matches how the page already stops typed dishes at the limit.
 - **Secondary footer link:** "add another photo" (photos only). It appends the new results to the sheet, de-duplicated by key.
 - **Closing** (✕, or tapping the backdrop) adds nothing.
 
@@ -393,7 +393,11 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 5a. The dish page always shows the same three options in the same order, whatever the restaurant's state. Option 1 can be greyed out, but it's never hidden or renamed.
 6. Quantities collapse to one dish, modifiers are dropped, and tax, tip, fees, discounts, voids and totals are excluded (§2).
 7. Duplicates are removed by normalization key: within one import, across several photos, and against dishes already in the list.
-8. The 20-dish maximum and 3-dish minimum are unchanged. The review sheet won't let the total exceed 20.
+8. **Limits are the existing ones; this feature adds none of its own.**
+   - **Dish count:** `MIN_DISHES = 3` and `MAX_DISHES = 20`, today in `src/app/create/dishes/page.tsx` and moved unchanged to `src/lib/dishLimits.ts` so the page and the review sheet share them. These match the PRD ("Maximum 20 dishes per session") and `sessions.max_dishes` (default 20). The review sheet uses the same constants, so importing can't get past the limit any more than typing can.
+   - **Dish name length:** 150 characters, from `dishes.name VarChar(150)` and the inputs' `maxLength={150}`. `menu_items.name` uses the same length.
+   - If the limit ever changes, change it in those places; the import code reads `src/lib/dishLimits.ts` and doesn't keep its own copy.
+   - **Not changed by this feature:** the limit is only enforced on the phone today. The bulk `POST /dishes` route doesn't check it, and dishes added during ranking have no limit at all. Enforcing it on the server would be a separate fix.
 9. **Cost guard:** at most **6 scan calls** and **2 website calls** per session. When over the limit, return `429` with `{ error: "limit" }`. Also cap at 5 images per scan call and 5 MB per image after resizing (`413` if exceeded).
 10. **Prompt injection:** text on a website or in a photo is data. The prompt says so, and the output can only be the `ScanResult` schema. Names over 150 characters or containing URLs are dropped. The host reviews everything before it's saved.
 11. **Refusals:** check `stop_reason`. If it's `refusal` even after the fallback, send `error: refusal`. Before building, check in the Claude API docs on refusals and fallbacks how a fallback that takes over mid-stream shows up in the stream. If the fallback model starts its output again from the beginning, send `reset` and parse the new output from scratch.
@@ -433,7 +437,8 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 | `src/app/api/session/[id]/menu/*.test.ts` | New | Route tests using `src/test/fakePrisma.ts` with `extract.ts` mocked: host-only, lobby-only, limits, fresh menu served from the DB without calling Claude, expired menu fetched again, failed refresh keeps the menu expired, no-website path, a second import while one is running doesn't call Claude again |
 | `src/app/api/session/[id]/dishes/route.ts` | Modified | Accept dish objects and link each one with `linkMenuItems` (bulk and ranking-phase single add) |
 | `src/test/fakePrisma.ts` | Modified | Add `menuItem` and `restaurant` methods the new routes use |
-| `src/app/create/dishes/page.tsx` | Modified | Import buttons, overlays, autocomplete, editable chips, sending objects |
+| `src/lib/dishLimits.ts` | New | `MIN_DISHES = 3`, `MAX_DISHES = 20` and `MAX_DISH_NAME_LENGTH = 150`, moved here unchanged so the page and the review sheet share one copy |
+| `src/app/create/dishes/page.tsx` | Modified | Three options, overlays, autocomplete, editable chips, sending objects. Imports its limits from `src/lib/dishLimits.ts` instead of defining them. |
 | `src/components/ui/DishReviewSheet.tsx` | New | Review sheet (checklist, search, categories, inline rename, limits) |
 | `src/components/ui/ImportOverlay.tsx` | New | Loading overlay with cancel and status messages |
 | `src/lib/menu/readItemStream.ts` | New | Phone side: read the NDJSON events from `fetch` and pass them to the sheet |
