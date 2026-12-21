@@ -66,7 +66,7 @@ Index: `(restaurant_id, normalized_key)` unique; `(restaurant_id, times_used des
 
 **`restaurants`:** add
 - `website_url varchar(500)?`: from Places `websiteUri`. `null` means not checked yet; `""` means checked and there's no website.
-- `menu_imported_at timestamptz?`: the last successful website import.
+- `menu_imported_at timestamptz?`: the last successful website import. The saved menu is **fresh** for **6 calendar months** after this (`menu_imported_at + 6 months > now`). After that it's **expired** and must be refreshed from the website before the host can pick from it again (see "Menu freshness" below).
 - `menu_import_status enum ok | no_website | not_found | failed`, nullable.
 
 Images are **never stored**. Receipts can show card digits, server names and totals.
@@ -77,7 +77,8 @@ All write routes require the **host's** `playerId` and `guestToken`, and the ses
 
 **1. `GET /api/session/[id]/menu`.** Returns the restaurant's known menu items for the picker and for autocomplete.
 ```
-→ { items: [{ id, name, category, timesUsed }], hasWebsite: boolean | null, menuImportedAt: string | null }
+→ { items: [{ id, name, category, timesUsed, onCurrentMenu: boolean }], hasWebsite: boolean | null,
+    menuImportedAt: string | null, menuState: "none" | "fresh" | "expired" }
 ```
 Sorted by `times_used desc, name asc`. Capped at 500 items.
 
@@ -95,10 +96,12 @@ Sorted by `times_used desc, name asc`. Capped at 500 items.
 ```
 
 **3. `POST /api/session/[id]/menu/website`.** Imports the menu from the website. Body: `{ playerId, guestToken }`.
-1. If `menu_imported_at` is under 90 days old, return the saved items immediately with `cached: true`. **Claude isn't called.**
+1. If the saved menu is **fresh** (under 6 months old), return the saved current-menu items immediately with `cached: true`. **Claude isn't called.** If it's **expired**, or there is none, go on to step 2 and fetch the website again.
 2. If `website_url` is `null`, call Places Details (New) `GET places/{externalPlaceId}` with field mask `websiteUri` and save the result. A restaurant entered by hand (no `externalPlaceId`) returns `{ status: "no_website" }`.
 3. Make a Claude call with the `web_fetch_20260318` server tool (`max_uses: 6`). The website URL goes in the user message. The prompt says: find the food/drink menu (follow links on the site, including PDF menus) and extract every dish. Same `ScanResult` schema; `kind` will be `"menu"`. Stream it, using `.finalMessage()`, because fetching can take 20–60 s.
-4. Apply Algorithm §1–§3, then **save** every item to `menu_items` (`source: "website"`, `times_used` unchanged). Set `menu_imported_at` and `menu_import_status`. Unlike photos, this is saved straight away: it's the restaurant's own published menu, and saving it is the whole point of caching per restaurant.
+4. Apply Algorithm §1–§3, then **save** every item to `menu_items` (`source: "website"`, `times_used` unchanged) and set `last_seen_on_menu_at = now` on each. Set `menu_imported_at = now` and `menu_import_status`. Unlike photos, this is saved straight away: it's the restaurant's own published menu, and saving it is the whole point of caching per restaurant.
+   - On a **refresh**, items from the old menu that aren't on the new one are **not deleted**: past games' dishes link to them. They simply drop off the current menu (their `last_seen_on_menu_at` is now older than `menu_imported_at`).
+   - If a refresh fails (`not_found` or `failed`), keep the old `menu_imported_at`, so the menu stays expired and the host can try again in a later game.
 5. Return `{ status, cached, items: [...same item shape, preselected: false] }`.
 - If no menu was found: `menu_import_status = "not_found"`, and the response is `{ status: "not_found", items: [] }`.
 
@@ -141,6 +144,20 @@ z.object({
 4. In the review sheet, the host checks or unchecks items and can rename them. Tap **add N dishes** → the selected items are added to the page's dish list, without duplicates.
 5. Dish chips are now editable: tap a chip to rename it inline. Renaming a chip clears its `menuItemId`, so it gets matched again when saved.
 6. Tap **next** → `POST /dishes` with objects → lobby (unchanged).
+
+### Menu freshness
+
+`menuState` is worked out in `src/lib/menu/freshness.ts` (pure, tested):
+
+| `menu_imported_at` | `menuState` |
+|---|---|
+| `null` | `none` |
+| ≤ 6 calendar months ago | `fresh` |
+| > 6 calendar months ago | `expired` |
+
+"6 calendar months" means adding 6 to the month, not 180 days. If the target day doesn't exist, the menu expires at the end of that month. So an import on Jan 15 expires on Jul 15, and an import on Aug 31 expires on Feb 28 (Feb 29 in a leap year). `onCurrentMenu` is true when `last_seen_on_menu_at >= menu_imported_at`.
+
+**What expiry affects:** only the **pick from menu** list. Autocomplete and name matching (Algorithm §2 and §4) still use **all** of the restaurant's menu items, old ones included. A dish that's been dropped from the menu still matches the same name in later games, which keeps names consistent.
 
 ---
 
@@ -246,7 +263,10 @@ This cuts upload size on restaurant cellular (the PRD targets 3G) and caps image
 2. **Import row:** two equal-width pill buttons side by side, styled `bg-white/60 rounded-2xl`:
    - **📷 snap menu or receipt**: always shown.
    - **🌐 import menu from website**: shown when `hasWebsite !== false`. Hidden for restaurants entered by hand and for restaurants already known to have no website.
-   - If the restaurant has a saved menu (`menuImportedAt` set, or ≥ 5 known items), show a third, full-width button above the row: **📋 pick from {restaurant} menu ({N})**. It opens the review sheet with the saved items straight away, with no Claude call.
+   - A third, full-width button above the row, depending on `menuState`:
+     - `fresh`: **📋 pick from {restaurant} menu ({N})**. It opens the review sheet with the current-menu items straight away, with no Claude call. The 🌐 button is hidden, since the saved menu is up to date.
+     - `expired`: **🔄 refresh {restaurant} menu**, with the small note "last updated {Month YYYY}". It calls `POST /menu/website`, which fetches the site again. The expired menu can't be picked from until it's refreshed.
+     - `none`, with ≥ 5 dishes from past games: **📋 pick from dishes ordered here before ({N})**. These come from games, not a published menu, so they don't expire.
 3. A small divider: **"or type it"**.
 4. Text input (unchanged style) with an **autocomplete dropdown**:
    - Up to 5 known items whose key contains the typed key. Items whose key *starts with* the typed key come first, then by `times_used`.
@@ -296,7 +316,7 @@ This cuts upload size on restaurant cellular (the PRD targets 3G) and caps image
 2. Only the host can import, and only while the session is in `lobby`. Guests and the ranking phase are out of scope.
 3. Photos are never saved: not to the DB, the disk or the logs. Only the extracted names are kept. Log the item count and the token usage, never the image or `rawText`.
 4. Photo results are **not** saved to `menu_items` until the host taps **next** (§4). Website imports are saved straight away (route 3, step 4).
-5. A website import is reused for 90 days per restaurant. A restaurant's second game shows **📋 pick from menu** and doesn't call Claude.
+5. A website import is reused for **6 calendar months** per restaurant. During that time, later games show **📋 pick from menu** and don't call Claude. After 6 months the menu is expired: it must be refreshed from the website before it can be picked from (see "Menu freshness").
 6. Quantities collapse to one dish, modifiers are dropped, and tax, tip, fees, discounts, voids and totals are excluded (§2).
 7. Duplicates are removed by normalization key: within one import, across several photos, and against dishes already in the list.
 8. The 20-dish maximum and 3-dish minimum are unchanged. The review sheet won't let the total exceed 20.
@@ -320,6 +340,8 @@ This cuts upload size on restaurant cellular (the PRD targets 3G) and caps image
 | `prisma/migrations/<ts>_dish_import/migration.sql` | New | The migration for the changes above |
 | `src/lib/menu/normalize.ts` | New | `normalizeDishKey()` (§1) |
 | `src/lib/menu/normalize.test.ts` | New | Every example in §1, including the "7 Layer Dip" case and the receipt-quantity case |
+| `src/lib/menu/freshness.ts` | New | `menuState()` and the expiry date: 6 calendar months, with end-of-month handling |
+| `src/lib/menu/freshness.test.ts` | New | `null` → none; 1 day before / on / after expiry; Aug 31 → Feb 28 and leap-year Feb 29 |
 | `src/lib/menu/postprocess.ts` | New | §3: link, merge duplicates, preselect, merchant mismatch, sort (pure) |
 | `src/lib/menu/postprocess.test.ts` | New | The worked example, mixed menu+receipt, merging across photos, merchant mismatch true/false, the 150-character cap |
 | `src/lib/menu/extract.ts` | New | The Claude calls: `extractFromImages(images, knownNames)` and `extractFromWebsite(url, knownNames)`. Holds the `ScanResult` zod schema, the prompt, `fallbacks` and refusal handling. |
@@ -329,7 +351,7 @@ This cuts upload size on restaurant cellular (the PRD targets 3G) and caps image
 | `src/app/api/session/[id]/menu/route.ts` | New | `GET` known items and flags |
 | `src/app/api/session/[id]/menu/scan/route.ts` | New | `POST` photos → `ScanResult` (`maxDuration = 60`) |
 | `src/app/api/session/[id]/menu/website/route.ts` | New | `POST` website import, saved per restaurant (`maxDuration = 90`) |
-| `src/app/api/session/[id]/menu/*.test.ts` | New | Route tests using `src/test/fakePrisma.ts` with `extract.ts` mocked: host-only, lobby-only, limits, cached website path, no-website path |
+| `src/app/api/session/[id]/menu/*.test.ts` | New | Route tests using `src/test/fakePrisma.ts` with `extract.ts` mocked: host-only, lobby-only, limits, fresh menu served from the DB without calling Claude, expired menu fetched again, failed refresh keeps the menu expired, no-website path |
 | `src/app/api/session/[id]/dishes/route.ts` | Modified | Accept dish objects and link each one with `linkMenuItems` (bulk and ranking-phase single add) |
 | `src/test/fakePrisma.ts` | Modified | Add `menuItem` and `restaurant` methods the new routes use |
 | `src/app/create/dishes/page.tsx` | Modified | Import buttons, overlays, autocomplete, editable chips, sending objects |
