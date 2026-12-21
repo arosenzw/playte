@@ -108,7 +108,10 @@ src/
     api/
       session/                      Create session
       session/[id]/                 Get session details
-      session/[id]/dishes/          Add / delete dishes
+      session/[id]/dishes/          Add / delete dishes (strings or {name, menuItemId, category, source}; linked to menu_items)
+      session/[id]/menu/            GET known menu items + which "select from menu" source applies
+      session/[id]/menu/scan/       POST photos (multipart) → streamed NDJSON dishes (Claude)
+      session/[id]/menu/website/    POST → restaurant's menu from its website (Claude web fetch), saved 6 months
       session/[id]/rank/            Submit rankings (triggers computeInsights)
       session/[id]/results/         Fetch results + insights for all views
       session/[id]/start/           Host starts ranking phase
@@ -127,6 +130,15 @@ src/
     supabase/client.ts              Supabase browser client
     supabase/server.ts              Supabase server client
     shareImage.ts                   html-to-image PNG generation
+    dishLimits.ts                   MIN_DISHES / MAX_DISHES / name length (shared by page + import)
+    places.ts                       Google Places website lookup
+    menu/                           Dish import (see docs/specs/dish-import.md):
+      extract.ts                      Claude calls (photos, website), prompt, fallbacks
+      normalize.ts                    normalizeDishKey(): the matching key for dish names
+      postprocess.ts / streamItems.ts Turn Claude's streamed JSON into deduplicated items
+      websiteImport.ts                Website import job (lock, Places lookup, save)
+      linkMenuItems.ts                Link a saved dish to its menu_items row
+      dishList.ts / reviewList.ts     Phone-side list logic for the dish page and review sheet
 
   components/
     ui/
@@ -146,7 +158,7 @@ docs/
     results-players.md              Player list + individual ranking spec
     results-flavor.md               Flavor Journey spec (Most Loved, Nacho Type, Hot & Cold, Best Buds)
     player-management.md            Rejoin via invite link + host removing players
-    dish-import.md                  PLANNED: menu/receipt photo + website import, standardized menu_items
+    dish-import.md                  Menu/receipt photo + website import, standardized menu_items
   design/
     Playte_PRD_v3.pdf               Full product requirements document
     Playte_ERD_v3.pdf               Entity relationship diagram
@@ -194,7 +206,8 @@ results pages available:
 |---|---|
 | `sessions` | One per game; holds `status`, `joinCode`, `restaurantId` |
 | `session_players` | One per player per session; holds `guestToken`, `submittedAt`, `isHost` |
-| `dishes` | Dishes for a session; `deletedAt` for soft delete |
+| `dishes` | Dishes for a session; `deletedAt` for soft delete; `menuItemId` links to `menu_items` |
+| `menu_items` | One row per distinct dish per restaurant (`normalizedKey` unique), from imports and typed dishes; `timesUsed` counts games |
 | `rankings` | One row per player+dish; `rankPosition INT?` (null = skipped), `skipped BOOL` |
 | `session_insights` | Computed once on last submission; JSON blobs for avg points, variance, best buds, etc. |
 | `users` | Optional linked account (display name, email) |
@@ -301,7 +314,8 @@ The app uses `sessionStorage` (not cookies) to track identity. These keys are se
 See `.env.example`. Required:
 - `DATABASE_URL` — Postgres connection string
 - `NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_ANON_KEY` — Supabase project
-- `GOOGLE_PLACES_API_KEY` — Restaurant search autocomplete
+- `GOOGLE_PLACES_API_KEY` — Restaurant search autocomplete, and the restaurant's website for menu import
+- `ANTHROPIC_API_KEY` — Dish import (menu/receipt photos, website menus). Optional: without it the dish page offers only typing (and past dishes)
 
 ---
 
@@ -312,4 +326,5 @@ See `.env.example`. Required:
 - **`prisma migrate dev` requires an interactive terminal** — use `--create-only` then `migrate deploy` in scripts.
 - **DB already had columns from manual migration** — if migrate fails with "column already exists", use `prisma migrate resolve --applied`.
 - **Results insights are computed once** — `computeInsights()` runs when the last player submits. To recompute during dev, delete the session and reseed, or manually delete the `session_insights` row.
+- **Dish import costs money per call** — each game allows 3 photo scans and 2 website reads (`sessions.menu_scan_count` / `menu_website_count`). A website menu is saved per restaurant for 6 months; to force a re-read in dev, set `restaurants.menu_imported_at` to NULL.
 - **`viewerId` query param** — results pages use `?viewerId=<playerId>` to personalize match % and Best Buds. Pass it when navigating between results pages or insights will be viewer-unaware.

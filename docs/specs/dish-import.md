@@ -1,6 +1,6 @@
 # Spec: Dish Import (photo or website) with standardized dish names
 
-Status: **planned, not built**.
+Status: **built** (needs `ANTHROPIC_API_KEY` in production; the time estimates in "Speed" haven't been measured yet). Not built: the optional backfill script (rule 14).
 
 ## Overview
 
