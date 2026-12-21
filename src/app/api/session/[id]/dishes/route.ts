@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma/client";
+import { linkMenuItem, parseDishInput } from "@/lib/menu/linkMenuItems";
 
 // Single dish add (used during ranking phase)
 export async function POST(
@@ -13,8 +14,9 @@ export async function POST(
 
     // Bulk add during lobby phase
     if (Array.isArray(body.dishes)) {
-      const { dishes, playerId, guestToken } = body;
-      if (!playerId || !guestToken || !dishes.length) {
+      const { playerId, guestToken } = body;
+      const dishes = (body.dishes as unknown[]).map(parseDishInput);
+      if (!playerId || !guestToken || !dishes.length || dishes.some((d) => d === null)) {
         return NextResponse.json({ error: "Missing fields" }, { status: 400 });
       }
       const player = await prisma.sessionPlayer.findFirst({
@@ -30,20 +32,26 @@ export async function POST(
         return NextResponse.json({ error: "Session not in lobby" }, { status: 400 });
       }
 
-      await prisma.dish.createMany({
-        data: dishes.map((name: string, index: number) => ({
-          sessionId: id,
-          restaurantId: session.restaurantId,
-          name,
-          sortOrder: index,
-        })),
+      await prisma.$transaction(async (tx) => {
+        for (const [index, dish] of dishes.entries()) {
+          const link = await linkMenuItem(tx, session.restaurantId, dish!);
+          await tx.dish.create({
+            data: {
+              sessionId: id,
+              restaurantId: session.restaurantId,
+              name: link.name,
+              menuItemId: link.menuItemId,
+              sortOrder: index,
+            },
+          });
+        }
       });
       return NextResponse.json({ ok: true });
     }
 
     // Single dish add (ranking phase)
     const { name, playerId, guestToken } = body;
-    if (!name?.trim() || !playerId || !guestToken) {
+    if (typeof name !== "string" || !name.trim() || !playerId || !guestToken) {
       return NextResponse.json({ error: "Missing fields" }, { status: 400 });
     }
     const player = await prisma.sessionPlayer.findFirst({
@@ -59,8 +67,11 @@ export async function POST(
       return NextResponse.json({ error: "Session not accepting dishes" }, { status: 400 });
     }
 
-    const dish = await prisma.dish.create({
-      data: { sessionId: id, restaurantId: session.restaurantId, name: name.trim() },
+    const dish = await prisma.$transaction(async (tx) => {
+      const link = await linkMenuItem(tx, session.restaurantId, parseDishInput(name)!);
+      return tx.dish.create({
+        data: { sessionId: id, restaurantId: session.restaurantId, name: link.name, menuItemId: link.menuItemId },
+      });
     });
     return NextResponse.json({ id: dish.id, name: dish.name });
   } catch (error) {
