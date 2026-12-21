@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeDishKey } from "./normalize";
+import { normalizeDishKey, stripQuantity } from "./normalize";
 
 describe("normalizeDishKey", () => {
   it.each([
@@ -34,5 +34,14 @@ describe("normalizeDishKey quantity edge cases", () => {
   });
   it("strips 2×Pad Thai with no space", () => {
     expect(normalizeDishKey("2×Pad Thai")).toBe("pad thai");
+  });
+});
+
+describe("stripQuantity", () => {
+  it("drops a quantity from the shown name, keeping its case", () => {
+    expect(stripQuantity("2x Pad Thai")).toBe("Pad Thai");
+    expect(stripQuantity("2 PAD THAI", { isReceiptLine: true })).toBe("PAD THAI");
+    expect(stripQuantity("7 Layer Dip")).toBe("7 Layer Dip");
+    expect(stripQuantity("2XL Burrito")).toBe("2XL Burrito");
   });
 });

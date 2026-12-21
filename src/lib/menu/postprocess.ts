@@ -1,6 +1,6 @@
 // §3 of docs/specs/dish-import.md: clean, link and merge extracted items. Pure.
 import { MAX_DISH_NAME_LENGTH } from "@/lib/dishLimits";
-import { normalizeDishKey } from "./normalize";
+import { normalizeDishKey, stripQuantity } from "./normalize";
 import { CATEGORIES, type Category, type ImportItem, type ImportKind, type ScanDocument, type ScanItem } from "./scanSchema";
 
 export interface KnownItem {
@@ -42,9 +42,9 @@ export interface ProcessedItem extends ImportItem {
 
 /** Steps 1, 2 and 4 for one item. */
 export function processItem(raw: ScanItem, known: KnownIndex): ProcessedItem | null {
-  const name = cleanDishName(raw.name);
-  if (!name) return null;
   const isReceiptLine = raw.sourceKind === "receipt";
+  const name = cleanDishName(stripQuantity(raw.name, { isReceiptLine }));
+  if (!name) return null;
   const key = normalizeDishKey(name, { isReceiptLine });
   if (!key) return null;
   const match =

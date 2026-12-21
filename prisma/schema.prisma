@@ -127,6 +127,9 @@ model Session {
   status            SessionStatus @default(lobby)
   maxPlayers        Int           @default(20) @map("max_players") @db.SmallInt
   maxDishes         Int           @default(20) @map("max_dishes") @db.SmallInt
+  // Dish import cost guard: Claude calls made for this game (rule 9)
+  menuScanCount     Int           @default(0) @map("menu_scan_count") @db.SmallInt
+  menuWebsiteCount  Int           @default(0) @map("menu_website_count") @db.SmallInt
   rankingStartedAt  DateTime?     @map("ranking_started_at") @db.Timestamptz()
   resultsRevealedAt DateTime?     @map("results_revealed_at") @db.Timestamptz()
   expiresAt         DateTime      @default(dbgenerated("now() + interval '24 hours'")) @map("expires_at") @db.Timestamptz()

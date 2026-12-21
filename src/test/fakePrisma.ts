@@ -11,6 +11,8 @@ export type FakeSession = {
   maxPlayers: number;
   hostPlayerId: string | null;
   restaurantId: string;
+  menuScanCount: number;
+  menuWebsiteCount: number;
 };
 
 export type FakeRestaurant = {
@@ -63,6 +65,8 @@ function matchValue(value: unknown, cond: unknown): boolean {
     if ("in" in c && !(c.in as unknown[]).includes(value)) return false;
     if ("lt" in c && !(value != null && (value as number) < (c.lt as number))) return false;
     if ("gt" in c && !(value != null && (value as number) > (c.gt as number))) return false;
+    if ("gte" in c && !(value != null && (value as number) >= (c.gte as number))) return false;
+    if ("lte" in c && !(value != null && (value as number) <= (c.lte as number))) return false;
     return true;
   }
   if (cond instanceof Date) return value instanceof Date && value.getTime() === cond.getTime();
@@ -114,9 +118,17 @@ export function createFakePrisma() {
           ? { ...s, _count: { players: db.players.filter((p) => p.sessionId === s.id).length } }
           : { ...s };
       },
-      findUnique: async ({ where }: { where: Row }) => {
+      findUnique: async ({ where, include }: { where: Row; include?: Row }) => {
         const s = db.sessions.find((x) => matches(x, where));
-        return s ? { ...s } : null;
+        if (!s) return null;
+        return include?.restaurant
+          ? { ...s, restaurant: { ...db.restaurants.find((r) => r.id === s.restaurantId)! } }
+          : { ...s };
+      },
+      updateMany: async ({ where, data }: { where: Row; data: Row }) => {
+        const rows = db.sessions.filter((x) => matches(x, where));
+        rows.forEach((r) => applyData(r as unknown as Row, data));
+        return { count: rows.length };
       },
     },
     sessionPlayer: {
@@ -262,6 +274,8 @@ export function createFakePrisma() {
       status: "lobby",
       maxPlayers: 20,
       hostPlayerId: null,
+      menuScanCount: 0,
+      menuWebsiteCount: 0,
       restaurantId: overrides.restaurantId ?? addRestaurant().id,
       ...overrides,
     };
