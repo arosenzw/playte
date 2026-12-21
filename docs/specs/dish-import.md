@@ -4,13 +4,17 @@ Status: **planned, not built**.
 
 ## Overview
 
-Today the host types every dish on **"what did you order?"** (`/create/dishes`). This feature adds two automated ways to fill that list. Typing stays as the backup.
+Today the host types every dish on **"what did you order?"** (`/create/dishes`). With this feature the host sees **exactly three options**:
 
-1. **📷 snap the menu or receipt.** The host takes or picks 1–5 photos. Claude reads them and works out whether each is a **menu** or a **receipt**.
+1. **📋 select from {restaurant} menu.** A list of the restaurant's dishes opens, and the host checks what the table had. Behind the scenes:
+   - If Playte already has an up-to-date saved menu for this restaurant, the list opens instantly and nothing is paid for.
+   - If not, Playte finds the restaurant's website through Google Places and has Claude read its menu, PDF menus included. The result is saved, so later games there load it instantly.
+
+   The host never sees where the list came from or how old it is.
+2. **📷 upload photo of menu or receipt.** The host takes or picks 1–5 photos. Claude reads them and works out whether each is a **menu** or a **receipt**.
    - **Receipt:** the items the table ordered come back **already checked**.
    - **Menu:** every dish on the menu comes back **unchecked** with a search box, and the host checks what the table had.
-2. **🌐 import menu from website.** Playte finds the restaurant's website through Google Places and has Claude find and read its menu page, PDF menus included. The host checks what the table had. The menu is saved for that restaurant, so every later game there loads it instantly and for free.
-3. **⌨️ type it.** Same as today, but suggestions from the restaurant's known dishes appear as the host types.
+3. **⌨️ enter manually.** Same as today, but suggestions from the restaurant's known dishes appear as the host types.
 
 After any import, the host can rename, remove, or add dishes before tapping **next**.
 
@@ -84,11 +88,22 @@ All write routes require the **host's** `playerId` and `guestToken`, and the ses
 
 **1. `GET /api/session/[id]/menu`.** Returns the restaurant's known menu items for the picker and for autocomplete.
 ```
-→ { items: [{ id, name, category, timesUsed, onCurrentMenu: boolean }], hasWebsite: boolean | null,
-    menuImportedAt: string | null, menuState: "none" | "fresh" | "expired",
+→ { items: [{ id, name, category, timesUsed, onCurrentMenu: boolean }],
+    menuSource: "saved" | "website" | "past_dishes" | "unavailable",
     importEnabled: boolean }
 ```
 Sorted by `times_used desc, name asc`. Capped at 500 items.
+
+`menuSource` tells the page what option 1 will do. The page never shows it; it's worked out on the server (`src/lib/menu/freshness.ts`):
+
+| Restaurant state | `menuSource` | What tapping option 1 does |
+|---|---|---|
+| Saved website menu, under 6 months old | `saved` | Opens the saved menu instantly (no Claude call) |
+| No saved menu, or it's over 6 months old, and the website hasn't been ruled out | `website` | Calls route 3, which reads the website and streams the menu |
+| Website ruled out (none, or no menu found) in the last 30 days, but there are dishes from past games here | `past_dishes` | Opens those dishes instantly |
+| Website ruled out, no past dishes; or a restaurant entered by hand with no past dishes; or `ANTHROPIC_API_KEY` unset with no saved menu | `unavailable` | The option is shown greyed out with "no online menu for this restaurant" (see UI) |
+
+"Ruled out" means `menu_import_status` is `no_website` or `not_found` and the last attempt was under 30 days ago. After 30 days the website is tried again, in case the restaurant has since added one.
 
 **2. `POST /api/session/[id]/menu/scan`.** Reads photos. The body is `multipart/form-data`: `playerId`, `guestToken`, and `images[]` (1–5 JPEG/PNG/WebP files, each ≤ 5 MB after resizing on the device).
 1. Load the restaurant's existing `menu_items` names, up to 300 sorted by `times_used`.
@@ -97,7 +112,7 @@ Sorted by `times_used desc, name asc`. Capped at 500 items.
 4. **Don't write anything to the DB yet.** Menu items are only saved when the host confirms the dishes (route 4). That way, junk from a bad photo never pollutes the restaurant's menu.
 5. The response is **streamed** (`Content-Type: application/x-ndjson`), one JSON event per line. See "Streamed events" below.
 
-**3. `POST /api/session/[id]/menu/website`.** Imports the menu from the website. It only runs when the host taps the **🌐** or **🔄** button; nothing starts it automatically. Body: `{ playerId, guestToken }`. The response is **streamed** NDJSON, like the scan route.
+**3. `POST /api/session/[id]/menu/website`.** Imports the menu from the website. It only runs when the host taps **option 1** and `menuSource` is `website`; nothing starts it automatically. Body: `{ playerId, guestToken }`. The response is **streamed** NDJSON, like the scan route.
 
 1. If the saved menu is **fresh** (under 6 months old), send its current-menu items and `done` straight away (`cached: true`). **Claude isn't called.** If it's **expired**, or there is none, go on to step 2 and fetch the website again.
    - **An import already running** for this restaurant, for example started from another game at the same restaurant (rule 18): don't start a second one. Wait for it, checking the restaurant row every 2 s for up to 120 s, then send its items as if cached.
@@ -157,12 +172,15 @@ z.object({
 ### UI flow
 
 `/create/dishes` (`src/app/create/dishes/page.tsx`):
-1. When the page loads, call `GET /menu` to get the restaurant's known items for autocomplete, the website flag and the saved menu's state.
-2. Tap **📷 snap menu or receipt** → native picker (`<input type="file" accept="image/*" multiple capture="environment">`) → resize on the device (Algorithm §5) → `POST /menu/scan` → the **review sheet** opens at the first event and fills in as items stream.
-3. Tap **🌐 import menu from website** (or **🔄 refresh**) → `POST /menu/website` → a loading overlay shows the `status` messages → the **review sheet** opens at the first item and fills in as items stream.
-4. In the review sheet, the host checks or unchecks items and can rename them. Tap **add N dishes** → the selected items are added to the page's dish list, without duplicates.
-5. Dish chips are now editable: tap a chip to rename it inline. Renaming a chip clears its `menuItemId`, so it gets matched again when saved.
-6. Tap **next** → `POST /dishes` with objects → lobby (unchanged).
+1. When the page loads, call `GET /menu` to get the restaurant's known items for autocomplete, and `menuSource` for option 1.
+2. Tap **📋 select from {restaurant} menu** →
+   - `saved` or `past_dishes`: the **review sheet** opens straight away with the list.
+   - `website`: `POST /menu/website` → a loading overlay ("getting {restaurant}'s menu…") → the **review sheet** opens at the first item and fills in as items stream.
+3. Tap **📷 upload photo of menu or receipt** → native picker (`<input type="file" accept="image/*" multiple capture="environment">`) → resize on the device (Algorithm §5) → `POST /menu/scan` → the **review sheet** opens at the first event and fills in as items stream.
+4. Tap **⌨️ enter manually** → the text input appears and is focused.
+5. In the review sheet, the host checks or unchecks items and can rename them. Tap **add N dishes** → the selected items are added to the page's dish list, without duplicates.
+6. Dish chips are now editable: tap a chip to rename it inline. Renaming a chip clears its `menuItemId`, so it gets matched again when saved.
+7. Tap **next** → `POST /dishes` with objects → lobby (unchanged).
 
 ### Speed
 
@@ -183,7 +201,7 @@ Most of the wait is Claude writing the list of dishes, so it grows with the numb
 
 ### Menu freshness
 
-`menuState` is worked out in `src/lib/menu/freshness.ts` (pure, tested):
+`menuState` is internal; it feeds `menuSource` (route 1) and is never sent to the phone. It's worked out in `src/lib/menu/freshness.ts` (pure, tested):
 
 | `menu_imported_at` | `menuState` |
 |---|---|
@@ -193,7 +211,11 @@ Most of the wait is Claude writing the list of dishes, so it grows with the numb
 
 "6 calendar months" means adding 6 to the month, not 180 days. If the target day doesn't exist, the menu expires at the end of that month. So an import on Jan 15 expires on Jul 15, and an import on Aug 31 expires on Feb 28 (Feb 29 in a leap year). `onCurrentMenu` is true when `last_seen_on_menu_at >= menu_imported_at`.
 
-**What expiry affects:** only the **pick from menu** list. Autocomplete and name matching (Algorithm §2 and §4) still use **all** of the restaurant's menu items, old ones included. A dish that's been dropped from the menu still matches the same name in later games, which keeps names consistent.
+**The host never sees expiry.** Option 1 looks and works the same whether the menu was saved last week or has to be read from the website again. The only difference is how long it takes.
+
+**If reading the website again fails** for an expired menu: the old menu is still not shown (the 6-month rule holds). Option 1 shows dishes from past games at this restaurant if there are any. Otherwise it shows the "couldn't load" message with a shortcut to option 2.
+
+**What expiry affects:** only the option 1 list. Autocomplete and name matching (Algorithm §2 and §4) still use **all** of the restaurant's menu items, old ones included. A dish that's been dropped from the menu still matches the same name in later games, which keeps names consistent.
 
 ---
 
@@ -312,25 +334,24 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 ### Dish page (`/create/dishes`), top to bottom
 
 1. Logo, then the title **"what did you order?"** (unchanged). The subtitle "don't forget to include bread, beverages, and desserts" is unchanged.
-2. **Import row:** two equal-width pill buttons side by side, styled `bg-white/60 rounded-2xl`:
-   - **📷 snap menu or receipt**: always shown.
-   - **🌐 import menu from website**: shown when `hasWebsite !== false`. Hidden for restaurants entered by hand and for restaurants already known to have no website.
-   - A third, full-width button above the row, depending on `menuState`:
-     - `fresh`: **📋 pick from {restaurant} menu ({N})**. It opens the review sheet with the current-menu items straight away, with no Claude call. The 🌐 button is hidden, since the saved menu is up to date.
-     - `expired`: **🔄 refresh {restaurant} menu**, with the small note "last updated {Month YYYY}". It calls `POST /menu/website`, which fetches the site again. The expired menu can't be picked from until it's refreshed.
-     - `none`, with ≥ 5 dishes from past games: **📋 pick from dishes ordered here before ({N})**. These come from games, not a published menu, so they don't expire.
-3. A small divider: **"or type it"**.
-4. Text input (unchanged style) with an **autocomplete dropdown**:
+2. **Three option buttons,** stacked, full width, styled `bg-white/60 rounded-2xl`, each with an icon, a label and a one-line hint:
+   1. **📋 select from {restaurant} menu**: "pick what your table ordered". When `menuSource` is `unavailable`, it's greyed out and the hint reads "no online menu for this restaurant". It's still shown, so the page always has the same three options.
+   2. **📷 upload photo of menu or receipt**: "we'll read the dishes for you".
+   3. **⌨️ enter manually**: "type each dish". Tapping it shows and focuses the text input (item 3).
+
+   Nothing about websites, saved menus or expiry is shown. Once at least one dish has been added, the three buttons shrink into a single compact row of three pills ("📋 menu", "📷 photo", "⌨️ type") above the dish chips, so the host can mix methods to add more.
+3. **Text input** (unchanged style), shown once **enter manually** has been tapped (and then kept on screen), with an **autocomplete dropdown**:
    - Up to 5 known items whose key contains the typed key. Items whose key *starts with* the typed key come first, then by `times_used`.
    - Tapping a suggestion adds the dish with its `menuItemId`.
    - Pressing enter or "+" adds the typed text as is.
+4. "min 3 items" hint (unchanged).
 5. Dish chips (unchanged look). **New:** tap a chip's text to edit it inline; × still removes it.
 6. **next** button (unchanged; minimum 3 dishes, maximum 20).
 
 ### Loading states
 
 - **Photo scan:** a full-screen overlay with the photo thumbnails and the text "reading your photo…" plus animated dots, **only until the first event** (about 3–8 s). Then the review sheet opens and fills in as dishes arrive. Time out at 60 s.
-- **Website import (button):** the same overlay, showing the latest `status` message ("opening thaibasil.com…", "found the menu…", "reading dishes…"). After 15 s, add the line "menus can take up to a minute". The sheet opens at the first item. Time out at 120 s.
+- **Option 1 when the website has to be read:** the same overlay, titled "getting {restaurant}'s menu…", with the latest `status` message underneath ("opening thaibasil.com…", "found the menu…", "reading dishes…"). After 15 s, add the line "menus can take up to a minute". The sheet opens at the first item. Time out at 120 s.
 - **While a list is still streaming,** the sheet shows a last row "still reading…" with animated dots. The host can already check, uncheck and rename rows. The **add** button reads "reading…" and is disabled until `done`, so receipt items still on their way aren't missed.
 - Both overlays, and the sheet while streaming, have a **cancel** button. For a photo it stops the Claude call. For the website it only closes the sheet: the import has already been paid for, so it finishes on the server and is saved for next time.
 
@@ -338,7 +359,7 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 
 - **Header** depends on `kind`:
   - `receipt`: "we found {N} dishes on your receipt".
-  - `menu` or `website`: "check what your table ordered".
+  - option 1, or a `menu` photo: "check what your table ordered".
   - `mixed`: "we found {N} dishes".
 - **Search box:** shown when there are more than 12 items. It filters by key, matching anywhere in the name.
 - Items are **grouped by category** with small headers ("appetizers", "mains", …). Each row has a checkbox, the name, and a ✎ edit button that edits the name inline. New rows slide in at the end of their category group (§3 step 7). A group header appears when its first item arrives.
@@ -348,18 +369,17 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 - **Footer** button: **add {N} dishes**.
   - Disabled at N = 0.
   - If N would push the total over 20, the button reads "max 20 dishes — uncheck {k}" and is disabled.
-- **Secondary footer link:** "add another photo" (scan only). It appends the new results to the sheet, de-duplicated by key.
+- **Secondary footer link:** "add another photo" (photos only). It appends the new results to the sheet, de-duplicated by key.
 - **Closing** (✕, or tapping the backdrop) adds nothing.
 
 ### Empty and error states, shown in the review sheet or as a toast on the page
 
 | Case | Message | Next step offered |
 |---|---|---|
-| `kind: "none"` (no food found, e.g. a blurry or unrelated photo) | "we couldn't read any dishes from that photo" | **try another photo** / **type them instead** |
-| Website: `no_website` | "{restaurant} doesn't list a website" | Hide the 🌐 button from then on and show the photo option |
-| Website: `not_found` | "we couldn't find a menu on {restaurant}'s website" | **snap the menu instead** |
-| Website or scan: `failed` (timeout, refusal, 5xx) | "something went wrong reading the menu" | **try again** / **type them instead** |
-| Usage limit hit (rule 9) | "that's a lot of scans! type the rest in" | Hide both import buttons for this game |
+| Photo: `kind: "none"` (no food found, e.g. a blurry or unrelated photo) | "we couldn't read any dishes from that photo" | **try another photo** / **enter manually** |
+| Option 1: the website has no menu (`no_website` or `not_found`) | "we couldn't find {restaurant}'s menu online" | **upload a photo of the menu** / **enter manually**. Option 1 then shows as greyed out (or switches to past dishes) for this restaurant for 30 days. |
+| Option 1 or photo: `failed` (timeout, refusal, 5xx) | "something went wrong reading the menu" | **try again** / **enter manually** |
+| Usage limit hit (rule 9) | "that's a lot of scans! enter the rest manually" | Options 1 and 2 are greyed out for this game (a saved menu still opens) |
 
 ---
 
@@ -369,7 +389,8 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 2. Only the host can import, and only while the session is in `lobby`. Guests and the ranking phase are out of scope.
 3. Photos are never saved: not to the DB, the disk or the logs. Only the extracted names are kept. Log the item count, token usage and timings (time to first item, total time), never the image.
 4. Photo results are **not** saved to `menu_items` until the host taps **next** (§4). Website imports are saved straight away (route 3, step 4).
-5. A website import is reused for **6 calendar months** per restaurant. During that time, later games show **📋 pick from menu** and don't call Claude. After 6 months the menu is expired: it must be refreshed from the website before it can be picked from (see "Menu freshness").
+5. A website import is reused for **6 calendar months** per restaurant. During that time, option 1 opens the saved menu without calling Claude. After 6 months, option 1 reads the website again before showing a menu (see "Menu freshness"). The host never sees which of these happened.
+5a. The dish page always shows the same three options in the same order, whatever the restaurant's state. Option 1 can be greyed out, but it's never hidden or renamed.
 6. Quantities collapse to one dish, modifiers are dropped, and tax, tip, fees, discounts, voids and totals are excluded (§2).
 7. Duplicates are removed by normalization key: within one import, across several photos, and against dishes already in the list.
 8. The 20-dish maximum and 3-dish minimum are unchanged. The review sheet won't let the total exceed 20.
@@ -395,8 +416,8 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 | `prisma/migrations/<ts>_dish_import/migration.sql` | New | The migration for the changes above |
 | `src/lib/menu/normalize.ts` | New | `normalizeDishKey()` (§1) |
 | `src/lib/menu/normalize.test.ts` | New | Every example in §1, including the "7 Layer Dip" case and the receipt-quantity case |
-| `src/lib/menu/freshness.ts` | New | `menuState()` and the expiry date: 6 calendar months, with end-of-month handling |
-| `src/lib/menu/freshness.test.ts` | New | `null` → none; 1 day before / on / after expiry; Aug 31 → Feb 28 and leap-year Feb 29 |
+| `src/lib/menu/freshness.ts` | New | `menuState()` (6 calendar months, with end-of-month handling) and `menuSource()` (route 1 table, including the 30-day retry after `no_website` / `not_found`) |
+| `src/lib/menu/freshness.test.ts` | New | `null` → none; 1 day before / on / after expiry; Aug 31 → Feb 28 and leap-year Feb 29; every row of the `menuSource` table, including 29 vs 31 days after `not_found` |
 | `src/lib/menu/postprocess.ts` | New | §3: link, merge duplicates, preselect, merchant mismatch, sort (pure) |
 | `src/lib/menu/postprocess.test.ts` | New | The worked example, mixed menu+receipt, merging across photos, merchant mismatch true/false, the 150-character cap |
 | `src/lib/menu/extract.ts` | New | The Claude calls: `extractFromImages(images, knownNames)` and `extractFromWebsite(url, knownNames)`. Holds the `ScanResult` zod schema, the prompt, `fallbacks` and refusal handling. |
