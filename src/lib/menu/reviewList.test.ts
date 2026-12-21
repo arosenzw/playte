@@ -79,8 +79,15 @@ describe("review list", () => {
       Array.from({ length: 18 }, (_, i): NewDish => ({ name: `Dish ${i}`, menuItemId: null, category: null, source: "manual" }))
     ).list;
     const rows = rowsOf(...["A", "B", "C", "D"].map((n) => menu(n, { preselected: true })));
-    expect(addButtonState(rows, "photo", current)).toEqual({ n: 4, over: 2, enabled: false });
-    expect(addButtonState([], "photo", current)).toEqual({ n: 0, over: 0, enabled: false });
+    expect(addButtonState(rows, "photo", current)).toEqual({ n: 4, over: 2, short: 0, enabled: false });
+    expect(addButtonState([], "photo", current)).toEqual({ n: 0, over: 0, short: 0, enabled: false });
     expect(addButtonState(rows.slice(0, 2), "photo", current).enabled).toBe(true);
+  });
+
+  it("the add button stays off until the list would have the minimum 3 dishes", () => {
+    const two = rowsOf(menu("A", { preselected: true }), menu("B", { preselected: true }));
+    expect(addButtonState(two, "photo", [])).toMatchObject({ n: 2, short: 1, enabled: false });
+    const current = addDishes([], [{ name: "Bread", menuItemId: null, category: null, source: "manual" }]).list;
+    expect(addButtonState(two, "photo", current)).toMatchObject({ n: 2, short: 0, enabled: true });
   });
 });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { MAX_DISH_NAME_LENGTH, MAX_DISHES } from "@/lib/dishLimits";
+import { MAX_DISH_NAME_LENGTH, MAX_DISHES, MIN_DISHES } from "@/lib/dishLimits";
 import { dishKey, type DishEntry, type NewDish } from "@/lib/menu/dishList";
 import { suggestItems, type KnownMenuItem } from "@/lib/menu/suggest";
 import type { Category } from "@/lib/menu/scanSchema";
@@ -64,6 +64,11 @@ export default function ManualDishEntry({
       <div className="w-full max-w-sm flex-1 min-h-0 flex flex-col mt-2">
         <h1 className="text-[#FE392D] text-3xl font-bold text-center">type your dishes</h1>
         <p className="text-[#6B7280] text-sm italic text-center mt-1">don&apos;t forget bread, drinks and desserts</p>
+        <p className="text-[#9CA3AF] text-xs italic text-center mt-1">
+          {dishes.length < MIN_DISHES
+            ? `min ${MIN_DISHES} dishes · ${MIN_DISHES - dishes.length} more to go`
+            : `min ${MIN_DISHES} dishes ✓`}
+        </p>
 
         <div className="relative mt-5">
           <input
@@ -145,7 +150,15 @@ export default function ManualDishEntry({
       </div>
 
       <div className="w-full max-w-sm mt-4">
-        <button type="button" onClick={onDone} className="w-full text-white text-2xl font-semibold py-5 rounded-full bg-[#FE392D]">
+        {/* Like "next", "done" stays greyed until the list has the minimum number of dishes. */}
+        <button
+          type="button"
+          onClick={onDone}
+          disabled={dishes.length < MIN_DISHES}
+          className={`w-full text-white text-2xl font-semibold py-5 rounded-full ${
+            dishes.length >= MIN_DISHES ? "bg-[#FE392D]" : "bg-[#F88888]"
+          }`}
+        >
           done
         </button>
       </div>

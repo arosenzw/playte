@@ -1,6 +1,6 @@
 // The review sheet's rows (phone side, pure): items stream in, the host checks,
 // renames and adds their own, then the checked rows become dishes.
-import { MAX_DISHES } from "@/lib/dishLimits";
+import { MAX_DISHES, MIN_DISHES } from "@/lib/dishLimits";
 import { cleanTypedName, dishKey, type DishEntry, type DishSource, type NewDish } from "./dishList";
 import type { Category, ImportItem } from "./scanSchema";
 
@@ -102,9 +102,13 @@ export function checkedAsDishes(rows: ReviewRow[], origin: ImportOrigin, current
     .map((r) => ({ name: r.name, menuItemId: r.menuItemId, category: r.category, source: sourceOf(r, origin) }));
 }
 
-/** The footer button: how many would be added, and how many to uncheck to stay within MAX_DISHES. */
+/**
+ * The footer button: how many would be added, how many to uncheck to stay within MAX_DISHES,
+ * and how many more are needed to reach MIN_DISHES (counting dishes already on the list).
+ */
 export function addButtonState(rows: ReviewRow[], origin: ImportOrigin, current: DishEntry[]) {
   const n = checkedAsDishes(rows, origin, current).length;
   const over = Math.max(0, current.length + n - MAX_DISHES);
-  return { n, over, enabled: n > 0 && over === 0 };
+  const short = Math.max(0, MIN_DISHES - (current.length + n));
+  return { n, over, short, enabled: n > 0 && over === 0 && short === 0 };
 }

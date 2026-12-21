@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { MAX_DISH_NAME_LENGTH, MAX_DISHES } from "@/lib/dishLimits";
+import { MAX_DISH_NAME_LENGTH, MAX_DISHES, MIN_DISHES } from "@/lib/dishLimits";
 import type { DishEntry, NewDish } from "@/lib/menu/dishList";
 import { groupByCategory } from "@/lib/menu/postprocess";
 import {
@@ -259,7 +259,9 @@ export default function DishReviewSheet({
           ? "reading…"
           : button.over > 0
             ? `max ${MAX_DISHES} dishes — uncheck ${button.over}`
-            : `add ${button.n} ${button.n === 1 ? "dish" : "dishes"}`}
+            : button.n > 0 && button.short > 0
+              ? `pick ${button.short} more (min ${MIN_DISHES})`
+              : `add ${button.n} ${button.n === 1 ? "dish" : "dishes"}`}
       </button>
     </BottomSheet>
   );

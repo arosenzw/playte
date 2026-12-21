@@ -420,12 +420,25 @@ export default function DishEntryPage() {
   const canProceed = dishes.length >= MIN_DISHES && !creating;
   const reviewing = dishes.length > 0;
 
-  // Option 1: greyed out when there's nothing to pick from, or the game's website reads are used up.
+  // The three options are always on screen (rule 5a); an option that can't be used is greyed out with a reason.
   const menuReady = menu !== null;
-  const menuUnavailable =
-    !menu || menu.menuSource === "unavailable" || (menu.menuSource === "website" && limited.website);
-  const showMenuOption = !menu || menu.importEnabled || menu.menuSource === "saved" || menu.menuSource === "past_dishes";
-  const showPhotoOption = !menu || menu.importEnabled;
+  const importOff = menuReady && !menu.importEnabled;
+  const menuDisabled =
+    !menuReady || menu.menuSource === "unavailable" || (menu.menuSource === "website" && limited.website);
+  const menuHint = !menuReady
+    ? "pick what your table ordered"
+    : menuDisabled && importOff
+      ? "not available right now"
+      : menuDisabled
+        ? "no online menu for this restaurant"
+        : "pick what your table ordered";
+  const photoDisabled = !menuReady || importOff || limited.scan;
+  const photoHint = importOff
+    ? "not available right now"
+    : limited.scan
+      ? "enter the rest manually"
+      : "we'll read the dishes for you";
+  const needed = Math.max(0, MIN_DISHES - dishes.length);
 
   return (
     <main className="h-dvh bg-[#FFF8E8] flex flex-col items-center px-6 pt-12 pb-8 overflow-hidden">
@@ -469,24 +482,20 @@ export default function DishEntryPage() {
           </>
         ) : (
           <div className="flex flex-col gap-3 mt-7">
-            {showMenuOption && (
-              <OptionButton
-                icon="📋"
-                label={`select from ${menu?.restaurantName ?? "restaurant"} menu`}
-                hint={menuReady && menuUnavailable ? "no online menu for this restaurant" : "pick what your table ordered"}
-                disabled={menuUnavailable}
-                onClick={openMenu}
-              />
-            )}
-            {showPhotoOption && (
-              <OptionButton
-                icon="📷"
-                label="upload photos of menu or receipt"
-                hint={limited.scan ? "enter the rest manually" : "we'll read the dishes for you"}
-                disabled={!menuReady || limited.scan}
-                onClick={openPhotos}
-              />
-            )}
+            <OptionButton
+              icon="📋"
+              label={`select from ${menu?.restaurantName ?? "restaurant"} menu`}
+              hint={menuHint}
+              disabled={menuDisabled}
+              onClick={openMenu}
+            />
+            <OptionButton
+              icon="📷"
+              label="upload photos of menu or receipt"
+              hint={photoHint}
+              disabled={photoDisabled}
+              onClick={openPhotos}
+            />
             <OptionButton icon="⌨️" label="enter manually" hint="type in each dish yourself" onClick={() => setManualOpen(true)} />
             <p className="text-center text-[#9CA3AF] text-xs italic mt-1">min {MIN_DISHES} dishes</p>
           </div>
@@ -494,6 +503,11 @@ export default function DishEntryPage() {
       </div>
 
       <div className="w-full max-w-sm mt-4">
+        {reviewing && needed > 0 && (
+          <p className="text-center text-[#9CA3AF] text-xs italic mb-2">
+            add {needed} more {needed === 1 ? "dish" : "dishes"} to continue (min {MIN_DISHES})
+          </p>
+        )}
         <button
           onClick={handleNext}
           disabled={!canProceed}
