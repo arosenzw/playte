@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Image from "next/image";
+import { resolveJoin, singleFlight } from "@/lib/joinFlow";
 
 function JoinCodeForm() {
   const searchParams = useSearchParams();
@@ -21,44 +22,52 @@ function JoinCodeForm() {
     }
   }, []);
 
-  async function handleJoin() {
-    if (!code.trim() || joining) return;
-    setError("");
-    setJoining(true);
+  // One join at a time: the auto-join on load and a button tap must never both create a player.
+  const runJoin = useRef(
+    singleFlight(async (rawCode: string) => {
+      setError("");
+      setJoining(true);
+      try {
+        const outcome = await resolveJoin(rawCode, {
+          storage: localStorage,
+          getPlayerName: () => sessionStorage.getItem("player_name"),
+          postJoin: async (body) => {
+            const res = await fetch("/api/session/join", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+            });
+            return { ok: res.ok, status: res.status, data: await res.json() };
+          },
+        });
 
-    const playerName = sessionStorage.getItem("player_name");
-    if (!playerName) {
-      sessionStorage.setItem("pending_join_code", code.trim());
-      router.push("/join/name");
-      return;
-    }
-
-    try {
-      const res = await fetch("/api/session/join", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: code.trim(), playerName }),
-      });
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        setError(data.error ?? "Something went wrong");
+        if (outcome.kind === "enter") {
+          const { player, joinCode } = outcome;
+          sessionStorage.setItem("sessionId", player.sessionId);
+          sessionStorage.setItem("joinCode", joinCode);
+          sessionStorage.setItem("playerId", player.playerId);
+          sessionStorage.setItem("guestToken", player.guestToken);
+          sessionStorage.removeItem("pending_join_code");
+          router.replace(player.next);
+          return;
+        }
+        if (outcome.kind === "needName") {
+          sessionStorage.setItem("pending_join_code", outcome.joinCode);
+          router.push("/join/name");
+          return;
+        }
+        setError(outcome.message);
         setJoining(false);
-        return;
+      } catch {
+        setError("Something went wrong");
+        setJoining(false);
       }
+    })
+  ).current;
 
-      sessionStorage.setItem("playerId", data.playerId);
-      sessionStorage.setItem("guestToken", data.guestToken);
-      if (data.status === "ranking") {
-        router.push(`/session/${data.sessionId}/rank`);
-      } else {
-        router.push(`/session/${data.sessionId}/waiting`);
-      }
-    } catch {
-      setError("Something went wrong");
-      setJoining(false);
-    }
+  function handleJoin() {
+    if (!code.trim()) return;
+    runJoin(code);
   }
 
   function handleKeyDown(e: React.KeyboardEvent) {

@@ -112,6 +112,7 @@ src/
       session/[id]/rank/            Submit rankings (triggers computeInsights)
       session/[id]/results/         Fetch results + insights for all views
       session/[id]/start/           Host starts ranking phase
+      session/[id]/players/         List players; [playerId] DELETE = host removes (lobby only)
       session/join/                 Join by code
       auth/                         Signup, save account
       account/history/              Upcoming + past games
@@ -120,6 +121,8 @@ src/
   lib/
     insights.ts                     ★ All scoring algorithms (pure functions)
     insights.test.ts                Vitest tests for scoring
+    playerIdentity.ts               localStorage identity per join code (prevents duplicate joins)
+    joinFlow.ts                     Join page decision logic (rejoin vs new join), tested in joinFlow.test.ts
     prisma/client.ts                Prisma client singleton
     supabase/client.ts              Supabase browser client
     supabase/server.ts              Supabase server client
@@ -142,6 +145,7 @@ docs/
     results-table.md                Group results spec (podium, ranked list, ties)
     results-players.md              Player list + individual ranking spec
     results-flavor.md               Flavor Journey spec (Most Loved, Nacho Type, Hot & Cold, Best Buds)
+    player-management.md            Rejoin via invite link + host removing players
   design/
     Playte_PRD_v3.pdf               Full product requirements document
     Playte_ERD_v3.pdf               Entity relationship diagram
@@ -167,6 +171,8 @@ host creates session
   → adds restaurant + dishes (min 3)
   → shares join code
 players join (lobby phase) — can also join during ranking
+  → re-opening the invite link rejoins as the same player (same browser)
+  → host can remove players from the lobby (not after start)
 host starts ranking → session.status = "ranking"
   → each player drags dishes to rank; can mark "didn't try"
   → host can add/remove dishes in real time
@@ -226,6 +232,21 @@ For each player, find highest Spearman match. `computeBestBuds()` in `insights.t
 
 ---
 
+## Tests
+
+`npm test` runs every `src/**/*.test.ts` with Vitest. No database needed.
+
+- Pure logic (`src/lib/*.test.ts`): scoring, player identity, join flow.
+- API routes (`src/app/api/**/route.test.ts`): call the route handler directly, with Prisma swapped for the in-memory fake in `src/test/fakePrisma.ts`:
+  ```ts
+  const fake = createFakePrisma();
+  vi.mock("@/lib/prisma/client", () => ({ prisma: fake.prisma }));
+  const { POST } = await import("./route");
+  ```
+  The fake only implements the Prisma calls those routes use; extend it when testing a new route.
+
+---
+
 ## Prisma / Database
 
 ```bash
@@ -261,13 +282,15 @@ The app uses `sessionStorage` (not cookies) to track identity. These keys are se
 | `saved_<sessionId>` | `"1"` if saved to account |
 | `saved_later_<sessionId>` | `"1"` if saved via "save for later" |
 
+`localStorage` also holds `playte_player_<JOINCODE>` → `{ sessionId, playerId, guestToken }`, shared across tabs. The join page uses it to rejoin as the same player instead of creating a duplicate. See `docs/specs/player-management.md`.
+
 ---
 
 ## Slash Commands (Claude Skills)
 
 | Command | What it does |
 |---|---|
-| `/spec <feature-name>` | Survey user on desired behavior, write spec to `docs/spec-<feature>.md` |
+| `/spec <feature-name>` | Survey user on desired behavior, write spec to `docs/specs/<feature>.md` |
 | `/audit <feature-name>` | Read spec + full code path, produce numbered bug report with file:line refs |
 
 ---

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Image from "next/image";
 import { createClient } from "@/lib/supabase/client";
+import { clearStoredPlayer } from "@/lib/playerIdentity";
 
 export default function WaitingPage() {
   const { id } = useParams<{ id: string }>();
@@ -14,6 +15,8 @@ export default function WaitingPage() {
 
   // Fetch session info and poll for status change
   useEffect(() => {
+    const playerId = sessionStorage.getItem("playerId");
+
     function checkStatus() {
       fetch(`/api/session/${id}`)
         .then((r) => r.json())
@@ -24,6 +27,24 @@ export default function WaitingPage() {
             router.replace(`/session/${id}/rank`);
           }
         });
+
+      // Removed by the host? Forget this game and go back home.
+      if (!playerId) return;
+      fetch(`/api/session/${id}/players`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (!data || !Array.isArray(data.players)) return;
+          const stillIn = data.players.some((p: { id: string }) => p.id === playerId);
+          if (stillIn) return;
+          const joinCode = sessionStorage.getItem("joinCode");
+          if (joinCode) clearStoredPlayer(localStorage, joinCode);
+          sessionStorage.removeItem("playerId");
+          sessionStorage.removeItem("guestToken");
+          sessionStorage.removeItem("sessionId");
+          sessionStorage.removeItem("joinCode");
+          router.replace("/");
+        })
+        .catch(() => {});
     }
 
     checkStatus();
