@@ -16,7 +16,7 @@ Today the host types every dish on **"what did you order?"** (`/create/dishes`).
    - **Menu:** every dish on the menu comes back **unchecked** with a search box, and the host checks what the table had.
 3. **⌨️ enter manually.** Opens its own page with the text input, suggestions from the restaurant's known dishes as the host types, and a roomy list of the dishes added so far.
 
-After any import, the host can rename, remove, or add dishes before tapping **next**.
+Whichever option the host uses, they land on **"review your dishes"**: the same page, now showing the dish list. There they can rename or remove dishes, or type more, before tapping **next**. Menu and photos are **not offered again** once dishes have been added; more dishes can only be typed.
 
 **Typical timing:** groups play after the savory courses, before dessert, and the receipt only comes after dessert. So the **menu photo or website** is the usual path. The receipt is for groups that play after the meal.
 
@@ -179,7 +179,8 @@ z.object({
 3. Tap **📷 upload photos of menu or receipt** → the **photo tray** opens (UI Requirements) → the host adds all their photos → taps **read menu** → each photo is resized on the device (Algorithm §5) → **one** `POST /menu/scan` with every photo → the **review sheet** opens at the first event and fills in as items stream.
    - The file input is `<input type="file" accept="image/*" multiple>` **without** a `capture` attribute. With `capture`, iPhones open the camera directly and allow only one photo per tap. Without it, iOS and Android offer the photo library (where several photos can be selected at once) as well as the camera.
 4. Tap **⌨️ enter manually** → the **manual entry page** opens with the text input focused (UI Requirements). **done** (or back) returns to the dish page.
-5. In the review sheet, the host checks or unchecks items, can rename them, and can type in a dish that isn't listed ("not on the list? add it"). Tap **add N dishes** → the selected items are added to the page's dish list, without duplicates.
+   - Once any dish exists, the dish page switches to its **review** state (UI Requirements): the three options are gone, replaced by one **+ type another dish** button that opens the manual entry page.
+5. In the review sheet, the host checks or unchecks items, can rename them, and can type in a dish that isn't listed ("not on the list? add it"). Tap **add N dishes** → the selected items are added to the page's dish list, without duplicates, and the sheet closes onto the **review your dishes** state.
 6. Dish chips are now editable: tap a chip to rename it inline. Renaming a chip clears its `menuItemId`, so it gets matched again when saved.
 7. Tap **next** → `POST /dishes` with objects → lobby (unchanged).
 
@@ -333,7 +334,14 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 
 ## UI Requirements
 
-### Dish page (`/create/dishes`), top to bottom
+### Dish page (`/create/dishes`)
+
+The page has two states, decided only by whether the dish list is empty:
+
+- **Choose** (no dishes yet): title **"what did you order?"** and the three options.
+- **Review** (at least one dish): title **"review your dishes"** and the dish list. Removing every dish goes back to **choose**.
+
+#### Choose state, top to bottom
 
 1. Logo, then the title **"what did you order?"** (unchanged). The subtitle "don't forget to include bread, beverages, and desserts" is unchanged.
 2. **Three option buttons,** stacked, full width, styled `bg-white/60 rounded-2xl`, each with an icon, a label and a one-line hint:
@@ -341,10 +349,16 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
    2. **📷 upload photos of menu or receipt**: "we'll read the dishes for you".
    3. **⌨️ enter manually**: "type in each dish yourself". Tapping it opens the manual entry page (below).
 
-   Nothing about websites, saved menus or expiry is shown. The dish page has **no text input** of its own any more. Once at least one dish has been added, the three buttons shrink into one row of three equal pills under a small "add more" label ("📋 menu", "📷 photos", "⌨️ type"), so the host can mix methods.
-3. "min 3 dishes · you can mix all three" hint, shown until there are dishes.
-4. **Your dishes**: a header ("your dishes", with "{N} of {MAX_DISHES} · tap to rename" on the right), then the dish chips in a block that takes all remaining height and scrolls inside, so the list always has most of the screen. Chips are a little larger than today (white fill, 15 px text, 36 px × target). Tap a chip's text to edit it inline; × removes it.
-6. **next** button (unchanged; uses the page's existing `MIN_DISHES` and `MAX_DISHES`, see rule 8).
+   Nothing about websites, saved menus or expiry is shown. The dish page has **no text input** of its own any more.
+3. "min 3 dishes" hint.
+4. **next**, disabled (styled as today's disabled button).
+
+#### Review state, top to bottom
+
+1. Logo, then the title **"review your dishes"**, subtitle "make sure everything your table had at {restaurant} is here".
+2. **+ type another dish**: one full-width dashed button that opens the manual entry page. This is the only way to add more; menu and photos aren't offered again.
+3. **Your dishes**: a header ("your dishes", with "{N} of {MAX_DISHES} · tap to rename" on the right), then the dish chips in a block that takes all remaining height and scrolls inside, so the list always has most of the screen. Chips are a little larger than today (white fill, 15 px text, 36 px × target). Tap a chip's text to edit it inline; × removes it.
+4. **next** button (unchanged; uses the page's existing `MIN_DISHES` and `MAX_DISHES`, see rule 8).
 
 ### Manual entry page (option 3)
 
@@ -356,7 +370,7 @@ Its own full-screen page (a route such as `/create/dishes/manual`, or a full-scr
    - Up to 5 known items whose key contains the typed key. Items whose key *starts with* the typed key come first, then by `times_used`. Each is labeled "on the menu".
    - The last row is always **add "{typed}" as typed**.
    - Tapping a suggestion adds the dish with its `menuItemId`; enter or "+" adds the typed text as is. The input clears and stays focused for the next dish.
-4. **Your dishes**: every dish on the session so far (from any option), as chips in a block that takes the remaining height and scrolls. × removes; tap to rename.
+4. **Your dishes**: every dish on the list so far (from any option), as chips in a block that takes the remaining height and scrolls. × removes; tap to rename.
 5. **done** button: returns to the dish page. Nothing is lost by going back; dishes are added as they're typed.
 
 ### Photo tray (option 2)
@@ -386,7 +400,6 @@ A bottom sheet where the host gathers every photo before anything is read.
 - **Search box:** shown when there are more than 12 items. It filters by key, matching anywhere in the name.
 - Items are **grouped by category** with small headers ("appetizers", "mains", …). Each row has a checkbox, the name, and a ✎ edit button that edits the name inline. New rows slide in at the end of their category group (§3 step 7). A group header appears when its first item arrives.
 - `preselected` items start checked.
-- Items already in the page's dish list (same key) are shown checked, greyed out and locked, labeled "added".
 - **Add your own** ("not on the list? add it"): a text field with a + button, pinned above the footer so it stays visible however long the list is. It works in every review sheet (restaurant menu, menu photos, receipt) and while items are still streaming in. A typed name gets the same checks as the dish page's input (trimmed, max 150 characters, `normalizeDishKey`). If its key matches a row already in the list, that row is checked and scrolled into view instead of adding a duplicate. Otherwise a new row is added at the end with the label "added by you", already checked. When added, it gets no `menu_item_id` from the scan and is linked later by §4, the same way a typed dish is.
 - **Warning banner** when `merchantMismatch`: "this receipt looks like it's from {merchantName}, not {restaurant}". The items still show.
 - **Footer** button: **add {N} dishes**.
@@ -415,7 +428,7 @@ A bottom sheet where the host gathers every photo before anything is read.
 5a. The dish page always shows the same three options in the same order, whatever the restaurant's state. Option 1 can be greyed out, but it's never hidden or renamed.
 6. Quantities collapse to one dish, modifiers are dropped, and tax, tip, fees, discounts, voids and totals are excluded (§2).
 7. Duplicates are removed by normalization key: within one upload (a dish printed on two pages, or on both the menu and the receipt), and against dishes already in the list.
-7a. Photos are always read **together**: one upload, one Claude call, one review list. There's no way to read photos one at a time or append more photos to a list that's already been read. To add more, the host uses option 2 again, and dishes already added are shown as "added".
+7a. Photos are always read **together**: one upload, one Claude call, one review list. There's no way to read photos one at a time or append more photos to a list that's already been read. Once dishes have been added, options 1 and 2 aren't offered again (the dish page is in its review state), so any dish the photos missed is typed in, either in the review sheet ("not on the list? add it") or on the manual entry page.
 8. **Limits are the existing ones; this feature adds none of its own.**
    - **Dish count:** `MIN_DISHES = 3` and `MAX_DISHES = 20`, today in `src/app/create/dishes/page.tsx` and moved unchanged to `src/lib/dishLimits.ts` so the page and the review sheet share them. These match the PRD ("Maximum 20 dishes per session") and `sessions.max_dishes` (default 20). The review sheet uses the same constants, so importing can't get past the limit any more than typing can.
    - **Dish name length:** 150 characters, from `dishes.name VarChar(150)` and the inputs' `maxLength={150}`. `menu_items.name` uses the same length.
