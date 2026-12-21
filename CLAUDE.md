@@ -146,6 +146,7 @@ docs/
     results-players.md              Player list + individual ranking spec
     results-flavor.md               Flavor Journey spec (Most Loved, Nacho Type, Hot & Cold, Best Buds)
     player-management.md            Rejoin via invite link + host removing players
+    dish-import.md                  PLANNED: menu/receipt photo + website import, standardized menu_items
   design/
     Playte_PRD_v3.pdf               Full product requirements document
     Playte_ERD_v3.pdf               Entity relationship diagram
