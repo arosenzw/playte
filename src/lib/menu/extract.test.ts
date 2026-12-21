@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any -- inspecting mocked SDK params */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // A fake SDK: each call to beta.messages.stream returns the next scripted stream.

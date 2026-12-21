@@ -25,6 +25,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 
   const enabled = importEnabled();
   return NextResponse.json({
+    restaurantName: r.name,
     items: items.map((m) => ({
       id: m.id,
       name: m.name,

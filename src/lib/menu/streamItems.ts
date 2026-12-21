@@ -77,8 +77,10 @@ export function createItemStreamer(opts: { known: KnownIndex; restaurantName: st
       const { action, item } = mergeItem(seen, p);
       if (action === "add") order.push(item.key);
       if (action === "skip") continue;
-      const { key: _key, ...wire } = item;
-      events.push({ type: "item", item: wire });
+      events.push({
+        type: "item",
+        item: { name: item.name, category: item.category, menuItemId: item.menuItemId, preselected: item.preselected, sourceKind: item.sourceKind },
+      });
     }
     return events;
   }
