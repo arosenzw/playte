@@ -122,6 +122,7 @@ src/
     insights.ts                     ★ All scoring algorithms (pure functions)
     insights.test.ts                Vitest tests for scoring
     playerIdentity.ts               localStorage identity per join code (prevents duplicate joins)
+    joinFlow.ts                     Join page decision logic (rejoin vs new join), tested in joinFlow.test.ts
     prisma/client.ts                Prisma client singleton
     supabase/client.ts              Supabase browser client
     supabase/server.ts              Supabase server client
@@ -228,6 +229,21 @@ Highest variance of **rank positions** (not points) among players who tried the 
 
 ### Best Buds
 For each player, find highest Spearman match. `computeBestBuds()` in `insights.ts`. Null pair (< 2 shared dishes) scores 0. Two players can share the same best bud. If match < 10% → show fallback message.
+
+---
+
+## Tests
+
+`npm test` runs every `src/**/*.test.ts` with Vitest. No database needed.
+
+- Pure logic (`src/lib/*.test.ts`): scoring, player identity, join flow.
+- API routes (`src/app/api/**/route.test.ts`): call the route handler directly, with Prisma swapped for the in-memory fake in `src/test/fakePrisma.ts`:
+  ```ts
+  const fake = createFakePrisma();
+  vi.mock("@/lib/prisma/client", () => ({ prisma: fake.prisma }));
+  const { POST } = await import("./route");
+  ```
+  The fake only implements the Prisma calls those routes use; extend it when testing a new route.
 
 ---
 

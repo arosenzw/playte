@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Image from "next/image";
-import { loadStoredPlayer, saveStoredPlayer, clearStoredPlayer } from "@/lib/playerIdentity";
+import { resolveJoin, singleFlight } from "@/lib/joinFlow";
 
 function JoinCodeForm() {
   const searchParams = useSearchParams();
@@ -11,7 +11,6 @@ function JoinCodeForm() {
   const [code, setCode] = useState(prefill.toUpperCase());
   const [error, setError] = useState("");
   const [joining, setJoining] = useState(false);
-  const joiningRef = useRef(false);
   const router = useRouter();
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -23,82 +22,52 @@ function JoinCodeForm() {
     }
   }, []);
 
-  function enterGame(joinCode: string, data: { sessionId: string; playerId: string; guestToken: string; next: string }) {
-    sessionStorage.setItem("sessionId", data.sessionId);
-    sessionStorage.setItem("joinCode", joinCode);
-    sessionStorage.setItem("playerId", data.playerId);
-    sessionStorage.setItem("guestToken", data.guestToken);
-    sessionStorage.removeItem("pending_join_code");
-    saveStoredPlayer(localStorage, joinCode, {
-      sessionId: data.sessionId,
-      playerId: data.playerId,
-      guestToken: data.guestToken,
-    });
-    router.replace(data.next);
-  }
-
-  async function handleJoin() {
-    // Ref guard: the auto-join effect and a button tap must never both create a player.
-    if (!code.trim() || joiningRef.current) return;
-    joiningRef.current = true;
-    setError("");
-    setJoining(true);
-
-    const joinCode = code.trim().toUpperCase();
-
-    try {
-      // Already in this game from this browser (e.g. tapped the text link again)?
-      // Rejoin as the same player instead of adding a new one.
-      const stored = loadStoredPlayer(localStorage, joinCode);
-      if (stored) {
-        const res = await fetch("/api/session/join", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ code: joinCode, playerId: stored.playerId, guestToken: stored.guestToken }),
+  // One join at a time: the auto-join on load and a button tap must never both create a player.
+  const runJoin = useRef(
+    singleFlight(async (rawCode: string) => {
+      setError("");
+      setJoining(true);
+      try {
+        const outcome = await resolveJoin(rawCode, {
+          storage: localStorage,
+          getPlayerName: () => sessionStorage.getItem("player_name"),
+          postJoin: async (body) => {
+            const res = await fetch("/api/session/join", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(body),
+            });
+            return { ok: res.ok, status: res.status, data: await res.json() };
+          },
         });
-        const data = await res.json();
-        if (res.ok && data.rejoined) {
-          enterGame(joinCode, data);
+
+        if (outcome.kind === "enter") {
+          const { player, joinCode } = outcome;
+          sessionStorage.setItem("sessionId", player.sessionId);
+          sessionStorage.setItem("joinCode", joinCode);
+          sessionStorage.setItem("playerId", player.playerId);
+          sessionStorage.setItem("guestToken", player.guestToken);
+          sessionStorage.removeItem("pending_join_code");
+          router.replace(player.next);
           return;
         }
-        // Not recognised any more (e.g. removed by the host): forget it and join fresh.
-        clearStoredPlayer(localStorage, joinCode);
-        if (res.status === 404) {
-          setError(data.error ?? "Something went wrong");
-          joiningRef.current = false;
-          setJoining(false);
+        if (outcome.kind === "needName") {
+          sessionStorage.setItem("pending_join_code", outcome.joinCode);
+          router.push("/join/name");
           return;
         }
-      }
-
-      const playerName = sessionStorage.getItem("player_name");
-      if (!playerName) {
-        sessionStorage.setItem("pending_join_code", joinCode);
-        router.push("/join/name");
-        return;
-      }
-
-      const res = await fetch("/api/session/join", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code: joinCode, playerName }),
-      });
-
-      const data = await res.json();
-
-      if (!res.ok) {
-        setError(data.error ?? "Something went wrong");
-        joiningRef.current = false;
+        setError(outcome.message);
         setJoining(false);
-        return;
+      } catch {
+        setError("Something went wrong");
+        setJoining(false);
       }
+    })
+  ).current;
 
-      enterGame(joinCode, data);
-    } catch {
-      setError("Something went wrong");
-      joiningRef.current = false;
-      setJoining(false);
-    }
+  function handleJoin() {
+    if (!code.trim()) return;
+    runJoin(code);
   }
 
   function handleKeyDown(e: React.KeyboardEvent) {
