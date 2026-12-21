@@ -11,7 +11,7 @@ Today the host types every dish on **"what did you order?"** (`/create/dishes`).
    - If not, Playte finds the restaurant's website through Google Places and has Claude read its menu, PDF menus included. The result is saved, so later games there load it instantly.
 
    The host never sees where the list came from or how old it is.
-2. **📷 upload photo of menu or receipt.** The host takes or picks 1–5 photos. Claude reads them and works out whether each is a **menu** or a **receipt**.
+2. **📷 upload photos of menu or receipt.** The host adds **all the pages at once**, up to 10 photos, picked together from the photo library or taken one after another with the camera. Nothing is read until they tap **read menu**. Then Claude reads every photo in **one go** and works out whether each is a **menu** or a **receipt**.
    - **Receipt:** the items the table ordered come back **already checked**.
    - **Menu:** every dish on the menu comes back **unchecked** with a search box, and the host checks what the table had.
 3. **⌨️ enter manually.** Same as today, but suggestions from the restaurant's known dishes appear as the host types.
@@ -43,7 +43,7 @@ Every dish is linked to a **menu item**: one canonical record per dish per resta
 | Receipt reading | **Textract AnalyzeExpense / Azure receipt model** (~1¢/page), **Veryfi** ($0.08/receipt, $500/mo minimum), **Mindee**, **Taggun**. All return raw line text like `CHKN PAD THAI`, so a second step is still needed to expand abbreviations, merge duplicates and match to known dishes. Known weakness: modifier lines attached to the wrong item. | **Claude vision with structured output** does reading, expanding abbreviations, sorting into categories, matching to known names and telling menus from receipts **in one call**. It also handles menus, which receipt OCR doesn't. One vendor, one prompt. |
 
 **Model:** `claude-opus-5-5` (the current default). For cost control, run it at `output_config.effort: "low"`, since extraction is a simple task, and downscale images on the device. **Rough cost per call**, at $4 / $20 per million input / output tokens; check with `count_tokens` on real photos before launch:
-- **Photo:** up to ~4,800 image tokens per photo. One receipt ≈ **2–4¢**. A 3-page menu ≈ **6–10¢**.
+- **Photos:** up to ~4,800 image tokens per photo. One receipt ≈ **2–4¢**. A 3-page menu ≈ **6–10¢**. A full 10-photo upload ≈ **20–30¢**. Sending all the pages in one call costs the same as sending them one by one, but the instructions and known-dish list are sent once instead of per photo, and dishes repeated on several pages are merged in one pass.
 - **Website import:** roughly 10–40k tokens of fetched pages ≈ **5–20¢, once per restaurant**, then saved.
 
 `claude-haiku-5-5` is ~40× cheaper. Switching to it is a product decision to make after measuring accuracy on real receipts and menus. It isn't the default.
@@ -105,7 +105,7 @@ Sorted by `times_used desc, name asc`. Capped at 500 items.
 
 "Ruled out" means `menu_import_status` is `no_website` or `not_found` and the last attempt was under 30 days ago. After 30 days the website is tried again, in case the restaurant has since added one.
 
-**2. `POST /api/session/[id]/menu/scan`.** Reads photos. The body is `multipart/form-data`: `playerId`, `guestToken`, and `images[]` (1–5 JPEG/PNG/WebP files, each ≤ 5 MB after resizing on the device).
+**2. `POST /api/session/[id]/menu/scan`.** Reads photos. The body is `multipart/form-data`: `playerId`, `guestToken`, and `images[]` (1–10 JPEG files, resized on the device, each ≤ 5 MB, ≤ 25 MB in total). **All of the host's photos arrive in this one request**, so they're read together in one Claude call.
 1. Load the restaurant's existing `menu_items` names, up to 300 sorted by `times_used`.
 2. Make **one streaming** Claude call (`client.messages.stream`) with all images plus the known names. Use `output_config.format` with the `ScanResult` JSON schema (below), `effort: "low"`, and server-side refusal `fallbacks` (beta `server-side-fallback-2026-07-01`, `fallbacks: "default"`). Pass the request's abort signal, so that if the host cancels, the Claude call stops and isn't billed further.
 3. **Send items as they arrive** (Algorithm §6). As the JSON streams in, each finished element of `items` is checked against the item schema, run through post-processing §3 steps 1–4, and sent straight to the phone.
@@ -176,7 +176,8 @@ z.object({
 2. Tap **📋 select from {restaurant} menu** →
    - `saved` or `past_dishes`: the **review sheet** opens straight away with the list.
    - `website`: `POST /menu/website` → a loading overlay ("getting {restaurant}'s menu…") → the **review sheet** opens at the first item and fills in as items stream.
-3. Tap **📷 upload photo of menu or receipt** → native picker (`<input type="file" accept="image/*" multiple capture="environment">`) → resize on the device (Algorithm §5) → `POST /menu/scan` → the **review sheet** opens at the first event and fills in as items stream.
+3. Tap **📷 upload photos of menu or receipt** → the **photo tray** opens (UI Requirements) → the host adds all their photos → taps **read menu** → each photo is resized on the device (Algorithm §5) → **one** `POST /menu/scan` with every photo → the **review sheet** opens at the first event and fills in as items stream.
+   - The file input is `<input type="file" accept="image/*" multiple>` **without** a `capture` attribute. With `capture`, iPhones open the camera directly and allow only one photo per tap. Without it, iOS and Android offer the photo library (where several photos can be selected at once) as well as the camera.
 4. Tap **⌨️ enter manually** → the text input appears and is focused.
 5. In the review sheet, the host checks or unchecks items and can rename them. Tap **add N dishes** → the selected items are added to the page's dish list, without duplicates.
 6. Dish chips are now editable: tap a chip to rename it inline. Renaming a chip clears its `menuItemId`, so it gets matched again when saved.
@@ -308,6 +309,7 @@ Concurrency: two games at the same restaurant can save the same new dish at the 
 - Scale so the long edge is **≤ 2576 px** (Claude's high-res limit); never scale up.
 - Export JPEG at quality 0.85.
 - Reject a file that's still over 5 MB.
+- Resize photos one after another, not all at once, so a phone with 10 large photos doesn't run out of memory.
 
 This cuts upload size on restaurant cellular (the PRD targets 3G) and caps image tokens at about 4,800 per photo.
 
@@ -336,7 +338,7 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 1. Logo, then the title **"what did you order?"** (unchanged). The subtitle "don't forget to include bread, beverages, and desserts" is unchanged.
 2. **Three option buttons,** stacked, full width, styled `bg-white/60 rounded-2xl`, each with an icon, a label and a one-line hint:
    1. **📋 select from {restaurant} menu**: "pick what your table ordered". When `menuSource` is `unavailable`, it's greyed out and the hint reads "no online menu for this restaurant". It's still shown, so the page always has the same three options.
-   2. **📷 upload photo of menu or receipt**: "we'll read the dishes for you".
+   2. **📷 upload photos of menu or receipt**: "we'll read the dishes for you".
    3. **⌨️ enter manually**: "type each dish". Tapping it shows and focuses the text input (item 3).
 
    Nothing about websites, saved menus or expiry is shown. Once at least one dish has been added, the three buttons shrink into a single compact row of three pills ("📋 menu", "📷 photo", "⌨️ type") above the dish chips, so the host can mix methods to add more.
@@ -348,9 +350,20 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 5. Dish chips (unchanged look). **New:** tap a chip's text to edit it inline; × still removes it.
 6. **next** button (unchanged; uses the page's existing `MIN_DISHES` and `MAX_DISHES`, see rule 8).
 
+### Photo tray (option 2)
+
+A bottom sheet where the host gathers every photo before anything is read.
+
+- **Header:** "add all your menu pages" with the hint "or your receipt".
+- **Thumbnail grid** (3 per row) of the photos so far, in the order added. Each has an × to remove it. Tapping a thumbnail shows it larger.
+- **+ add photos** tile, always last in the grid. It opens the picker (library with multiple selection, or the camera). New photos are appended. Hidden once there are 10 photos, and a note reads "10 photos max".
+- **Footer button:** **read menu ({N} photos)**. Disabled at 0 photos. Tapping it resizes and uploads **all** the photos in one request (§5, route 2).
+- **Closing** the tray (✕ or backdrop) discards the photos. Nothing is uploaded.
+- The tray opens with the picker already showing on the first tap of option 2, so the common case (select all pages from the library, then tap **read menu**) is two taps.
+
 ### Loading states
 
-- **Photo scan:** a full-screen overlay with the photo thumbnails and the text "reading your photo…" plus animated dots, **only until the first event** (about 3–8 s). Then the review sheet opens and fills in as dishes arrive. Time out at 60 s.
+- **Photo scan:** a full-screen overlay with the photo thumbnails. While uploading it shows an upload progress bar ("uploading 4 photos…", from `XMLHttpRequest` upload progress, since `fetch` can't report it). Once uploaded it shows "reading your menu…" plus animated dots, **only until the first event** (about 3–8 s, longer with more photos). Then the review sheet opens and fills in as dishes arrive. Time out at 60 s.
 - **Option 1 when the website has to be read:** the same overlay, titled "getting {restaurant}'s menu…", with the latest `status` message underneath ("opening thaibasil.com…", "found the menu…", "reading dishes…"). After 15 s, add the line "menus can take up to a minute". The sheet opens at the first item. Time out at 120 s.
 - **While a list is still streaming,** the sheet shows a last row "still reading…" with animated dots. The host can already check, uncheck and rename rows. The **add** button reads "reading…" and is disabled until `done`, so receipt items still on their way aren't missed.
 - Both overlays, and the sheet while streaming, have a **cancel** button. For a photo it stops the Claude call. For the website it only closes the sheet: the import has already been paid for, so it finishes on the server and is saved for next time.
@@ -369,14 +382,13 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 - **Footer** button: **add {N} dishes**.
   - Disabled at N = 0.
   - If N would push the total over `MAX_DISHES`, the button reads "max {MAX_DISHES} dishes — uncheck {k}" and is disabled. This matches how the page already stops typed dishes at the limit.
-- **Secondary footer link:** "add another photo" (photos only). It appends the new results to the sheet, de-duplicated by key.
 - **Closing** (✕, or tapping the backdrop) adds nothing.
 
 ### Empty and error states, shown in the review sheet or as a toast on the page
 
 | Case | Message | Next step offered |
 |---|---|---|
-| Photo: `kind: "none"` (no food found, e.g. a blurry or unrelated photo) | "we couldn't read any dishes from that photo" | **try another photo** / **enter manually** |
+| Photo: `kind: "none"` (no food found, e.g. blurry or unrelated photos) | "we couldn't read any dishes from those photos" | **try different photos** (reopens the tray, empty) / **enter manually** |
 | Option 1: the website has no menu (`no_website` or `not_found`) | "we couldn't find {restaurant}'s menu online" | **upload a photo of the menu** / **enter manually**. Option 1 then shows as greyed out (or switches to past dishes) for this restaurant for 30 days. |
 | Option 1 or photo: `failed` (timeout, refusal, 5xx) | "something went wrong reading the menu" | **try again** / **enter manually** |
 | Usage limit hit (rule 9) | "that's a lot of scans! enter the rest manually" | Options 1 and 2 are greyed out for this game (a saved menu still opens) |
@@ -392,13 +404,14 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 5. A website import is reused for **6 calendar months** per restaurant. During that time, option 1 opens the saved menu without calling Claude. After 6 months, option 1 reads the website again before showing a menu (see "Menu freshness"). The host never sees which of these happened.
 5a. The dish page always shows the same three options in the same order, whatever the restaurant's state. Option 1 can be greyed out, but it's never hidden or renamed.
 6. Quantities collapse to one dish, modifiers are dropped, and tax, tip, fees, discounts, voids and totals are excluded (§2).
-7. Duplicates are removed by normalization key: within one import, across several photos, and against dishes already in the list.
+7. Duplicates are removed by normalization key: within one upload (a dish printed on two pages, or on both the menu and the receipt), and against dishes already in the list.
+7a. Photos are always read **together**: one upload, one Claude call, one review list. There's no way to read photos one at a time or append more photos to a list that's already been read. To add more, the host uses option 2 again, and dishes already added are shown as "added".
 8. **Limits are the existing ones; this feature adds none of its own.**
    - **Dish count:** `MIN_DISHES = 3` and `MAX_DISHES = 20`, today in `src/app/create/dishes/page.tsx` and moved unchanged to `src/lib/dishLimits.ts` so the page and the review sheet share them. These match the PRD ("Maximum 20 dishes per session") and `sessions.max_dishes` (default 20). The review sheet uses the same constants, so importing can't get past the limit any more than typing can.
    - **Dish name length:** 150 characters, from `dishes.name VarChar(150)` and the inputs' `maxLength={150}`. `menu_items.name` uses the same length.
    - If the limit ever changes, change it in those places; the import code reads `src/lib/dishLimits.ts` and doesn't keep its own copy.
    - **Not changed by this feature:** the limit is only enforced on the phone today. The bulk `POST /dishes` route doesn't check it, and dishes added during ranking have no limit at all. Enforcing it on the server would be a separate fix.
-9. **Cost guard:** at most **6 scan calls** and **2 website calls** per session. When over the limit, return `429` with `{ error: "limit" }`. Also cap at 5 images per scan call and 5 MB per image after resizing (`413` if exceeded).
+9. **Cost guard:** at most **3 scan calls** and **2 website calls** per session. A scan call carries all the host's photos, so 3 is enough for one upload plus retries. When over the limit, return `429` with `{ error: "limit" }`. Also cap at 10 images per scan call, 5 MB per image and 25 MB per call after resizing (`413` if exceeded). The tray enforces the same caps before uploading.
 10. **Prompt injection:** text on a website or in a photo is data. The prompt says so, and the output can only be the `ScanResult` schema. Names over 150 characters or containing URLs are dropped. The host reviews everything before it's saved.
 11. **Refusals:** check `stop_reason`. If it's `refusal` even after the fallback, send `error: refusal`. Before building, check in the Claude API docs on refusals and fallbacks how a fallback that takes over mid-stream shows up in the stream. If the fallback model starts its output again from the beginning, send `reset` and parse the new output from scratch.
 12. A restaurant entered by hand (no Place ID) still has a `restaurants` row, so photos and standardization work for it. Only the website import is unavailable.
@@ -423,7 +436,7 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 | `src/lib/menu/freshness.ts` | New | `menuState()` (6 calendar months, with end-of-month handling) and `menuSource()` (route 1 table, including the 30-day retry after `no_website` / `not_found`) |
 | `src/lib/menu/freshness.test.ts` | New | `null` → none; 1 day before / on / after expiry; Aug 31 → Feb 28 and leap-year Feb 29; every row of the `menuSource` table, including 29 vs 31 days after `not_found` |
 | `src/lib/menu/postprocess.ts` | New | §3: link, merge duplicates, preselect, merchant mismatch, sort (pure) |
-| `src/lib/menu/postprocess.test.ts` | New | The worked example, mixed menu+receipt, merging across photos, merchant mismatch true/false, the 150-character cap |
+| `src/lib/menu/postprocess.test.ts` | New | The worked example, mixed menu+receipt, a dish printed on two pages of one upload, merchant mismatch true/false, the 150-character cap |
 | `src/lib/menu/extract.ts` | New | The Claude calls: `extractFromImages(images, knownNames)` and `extractFromWebsite(url, knownNames)`. Holds the `ScanResult` zod schema, the prompt, `fallbacks` and refusal handling. |
 | `src/lib/menu/linkMenuItems.ts` | New | §4: upsert and link inside a Prisma transaction |
 | `src/lib/menu/streamItems.ts` | New | §6: turn streamed chunks into finished items (pure) |
@@ -440,6 +453,7 @@ Example. The chunks `{"documents":[{"kind":"receipt","merchantName":"THAI BASIL"
 | `src/lib/dishLimits.ts` | New | `MIN_DISHES = 3`, `MAX_DISHES = 20` and `MAX_DISH_NAME_LENGTH = 150`, moved here unchanged so the page and the review sheet share one copy |
 | `src/app/create/dishes/page.tsx` | Modified | Three options, overlays, autocomplete, editable chips, sending objects. Imports its limits from `src/lib/dishLimits.ts` instead of defining them. |
 | `src/components/ui/DishReviewSheet.tsx` | New | Review sheet (checklist, search, categories, inline rename, limits) |
+| `src/components/ui/PhotoTray.tsx` | New | Photo tray: gather up to 10 photos, remove, then **read menu** |
 | `src/components/ui/ImportOverlay.tsx` | New | Loading overlay with cancel and status messages |
 | `src/lib/menu/readItemStream.ts` | New | Phone side: read the NDJSON events from `fetch` and pass them to the sheet |
 | `package.json` | Modified | Add `@anthropic-ai/sdk`, `zod`, and a partial-JSON parser (§6) |
